@@ -24,6 +24,8 @@ export default function Home() {
             alt="Seniors using technology" 
             className="w-full h-full object-cover"
             referrerPolicy="no-referrer"
+            fetchPriority="high"
+            decoding="async"
           />
           <div className="absolute inset-0 bg-white/45 backdrop-blur-[1px]"></div>
         </div>
@@ -52,6 +54,8 @@ export default function Home() {
                   alt="Seniors using technology" 
                   className="w-full h-full object-cover object-center"
                   referrerPolicy="no-referrer"
+                  fetchPriority="high"
+                  decoding="async"
                 />
               </div>
               <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-black/10"></div>

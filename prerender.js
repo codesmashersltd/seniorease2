@@ -64,8 +64,8 @@ const footerHTML = `
 const routes = [
   {
     path: "/",
-    title: "SeniorEase - Easy Digital Learning & Support for Seniors in the UK",
-    description: "SeniorEase is a Software as a Service (SaaS) platform that assists older adults with everyday technology — combining intuitive secure software with friendly digital confidence support. Get smartphone, tablet, and online support today.",
+    title: "SeniorEase - Digital Subscription & Learning for Seniors",
+    description: "SeniorEase makes smartphone, tablet, and computer technology simple and accessible for older adults in the UK with friendly one-on-one guidance.",
     staticHTML: `
       <div style="font-family: system-ui, -apple-system, sans-serif; color: #1e293b; background-color: #f8fafc; min-height: 100vh; display: flex; flex-direction: column;">
         ${getHeader("home")}
@@ -935,13 +935,11 @@ for (const route of routes) {
     `<meta property="og:url" content="${fullUrl}" />`
   );
 
-  // 4. Keep <div id="root"></div> empty for JS browsers (zero flash) and put static fallback inside <noscript>
-  if (route.staticHTML) {
-    pageHtml = pageHtml.replace(
-      /<div\s+id=["']?root["']?\s*>\s*<\/div>/gi,
-      `<div id="root"></div>\n    <noscript>${route.staticHTML}</noscript>`
-    );
-  }
+  // 4. Keep <div id="root"></div> clean for browsers (never embed legacy fallback screen in static HTML)
+  pageHtml = pageHtml.replace(
+    /<div\s+id=["']?root["']?\s*>\s*<\/div>/gi,
+    `<div id="root"></div>\n    <noscript><p style="font-family: system-ui, sans-serif; padding: 24px; text-align: center;">SeniorEase — Friendly Digital Support Platform for Senior Citizens in the UK. Please enable JavaScript to view this site, or contact support@senioreease.com / +44 (0) 330 401 0019.</p></noscript>`
+  );
 
   if (route.path === "/") {
     // Overwrite dist/index.html

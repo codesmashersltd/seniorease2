@@ -750,8 +750,29 @@ async function startServer() {
     console.log(`[Server] Final choice for serving static files: ${distPath}`);
 
     // Serve static assets (JS, CSS, images, etc.) without automatic directory redirection
-    app.use(express.static(distPath, { index: false, redirect: false }));
+    app.use(express.static(distPath, {
+      index: false,
+      redirect: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+          res.setHeader("Pragma", "no-cache");
+          res.setHeader("Expires", "0");
+          res.setHeader("Vary", "Accept-Encoding, User-Agent");
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      }
+    }));
   }
+
+  const applyHtmlNoCacheHeaders = (res: express.Response) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    res.setHeader("Surrogate-Control", "no-store");
+    res.setHeader("Vary", "Accept-Encoding, User-Agent");
+  };
 
   // Unified routing handler for HTML pages (both Dev & Production)
   app.get("*", (req, res, next) => {
@@ -774,14 +795,16 @@ async function startServer() {
 
     const normalizedPath = req.path.toLowerCase().replace(/\/$/, "") || "/";
     const ua = (req.headers["user-agent"] || "").toLowerCase();
-    const isBotRequest =
-      !ua ||
-      /(bot|crawl|spider|slurp|mediapartners|facebookexternalhit|facebot|twitterbot|linkedinbot|slackbot|whatsapp|discordbot|applebot|duckduckbot|baiduspider|yandex|stripe|curl|wget|python|node-fetch|axios|undici|got\/|go-http-client|java\/|postman|gptbot|claudebot|perplexity|oai-searchbot|chatgpt|lighthouse|pagespeed|headless|puppeteer|playwright)/i.test(
+    // Only treat explicit non-JS link-preview / HTTP CLI crawlers as non-JS bots.
+    // Never treat empty UA, WhatsApp in-app WebViews, or Chromium-based tools (Lighthouse/Headless) as non-JS,
+    // so no interactive browser ever flashes fallback HTML inside #root before React mounts.
+    const isNonJsBotRequest =
+      /(facebookexternalhit|facebot|twitterbot|linkedinbot|slackbot|discordbot|applebot|duckduckbot|baiduspider|yandex|stripe|curl|wget|python-requests|python-urllib|node-fetch|axios|undici|got\/|go-http-client|java\/|postman|gptbot|claudebot|perplexitybot|oai-searchbot|chatgpt-user)/i.test(
         ua
       );
 
     // 1. Check if a pre-rendered static HTML file exists for normal browsers (Production only)
-    if (!vite && !isBotRequest) {
+    if (!vite && !isNonJsBotRequest) {
       let routeFile = normalizedPath;
       if (routeFile === "/") {
         routeFile = "/index.html";
@@ -792,7 +815,12 @@ async function startServer() {
       const preRenderedPath = path.join(distPath, routeFile);
       if (fs.existsSync(preRenderedPath)) {
         console.log(`[SPA Fallback] Serving pre-rendered static file for ${req.path}`);
-        res.sendFile(preRenderedPath);
+        applyHtmlNoCacheHeaders(res);
+        res.sendFile(preRenderedPath, {
+          cacheControl: false,
+          etag: false,
+          lastModified: false,
+        });
         return;
       }
     }
@@ -861,15 +889,15 @@ async function startServer() {
         `;
 
         if (normalizedPath === "/") {
-          pageTitle = "SeniorEase - Easy Digital Learning & Support for Seniors in the UK";
-          pageDescription = "SeniorEase is a Software as a Service (SaaS) platform that assists older adults with everyday technology — combining intuitive secure software with friendly digital confidence support. Get smartphone, tablet, and online support today.";
+          pageTitle = "SeniorEase - Digital Subscription & Learning for Seniors";
+          pageDescription = "SeniorEase makes smartphone, tablet, and computer technology simple and accessible for older adults in the UK with friendly one-on-one guidance.";
           staticHTML = `
             <div style="font-family: system-ui, -apple-system, sans-serif; color: #1e293b; background-color: #f8fafc; min-height: 100vh; display: flex; flex-direction: column;">
               ${getHeader("home")}
               <main style="max-width: 1000px; margin: 40px auto; padding: 0 20px; line-height: 1.7; flex: 1;">
                 <div style="text-align: center; margin-bottom: 50px;">
                   <span style="color: #0d9488; font-weight: bold; text-transform: uppercase; letter-spacing: 0.1em; font-size: 0.9rem; display: inline-block; padding: 5px 15px; background: #e0f2fe; border-radius: 9999px;">Friendly UK-Based Assistance</span>
-                  <h1 style="font-size: 3rem; font-weight: 800; margin-top: 15px; color: #0f172a; tracking: -0.02em;">Digital Education & SeniorEase Subscription for Seniors</h1>
+                  <h1 style="font-size: 3rem; font-weight: 800; margin-top: 15px; color: #0f172a; tracking: -0.02em;">Friendly Digital Support Platform for Senior Citizens in the UK</h1>
                   <p style="font-size: 1.25rem; color: #475569; max-width: 750px; margin: 20px auto; line-height: 1.6;">SeniorEase is a Software as a Service (SaaS) platform that assists older adults with everyday technology — combining intuitive secure software with friendly digital confidence support.</p>
                   <p style="font-size: 0.95rem; color: #0f766e; font-weight: 600;">Support Hours: Monday to Friday, 9:00 AM – 5:30 PM (UK Time, GMT/BST)</p>
                   <div style="margin: 30px 0;">
@@ -1668,20 +1696,17 @@ async function startServer() {
           `<meta property="og:url" content="${fullUrl}" />`
         );
 
-        // 4. Inject static content inside <div id="root"></div> only for non-JS bots/crawlers
-        // so human browsers never see a brief flash of fallback HTML before React mounts.
+        // 4. Inject static content inside <div id="root"></div> only for strict non-JS bots/crawlers
+        // so interactive browsers never see a brief flash of fallback HTML before React mounts.
         modifiedHtml = modifiedHtml.replace(/<noscript>[\s\S]*?<\/noscript>/gi, "");
-        if (staticHTML && isBotRequest) {
+        if (staticHTML && isNonJsBotRequest) {
           modifiedHtml = modifiedHtml.replace(
             /<div\s+id=["']?root["']?\s*>\s*<\/div>/gi,
             `<div id="root">${staticHTML}</div>`
           );
-        } else if (staticHTML) {
-          modifiedHtml = modifiedHtml.replace(
-            /<div\s+id=["']?root["']?\s*>\s*<\/div>/gi,
-            `<div id="root"></div><noscript>${staticHTML}</noscript>`
-          );
         }
+
+        applyHtmlNoCacheHeaders(res);
 
         if (vite) {
           try {
