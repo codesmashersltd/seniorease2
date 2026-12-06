@@ -935,12 +935,11 @@ for (const route of routes) {
     `<meta property="og:url" content="${fullUrl}" />`
   );
 
-  // 4. Inject static content inside <div id="root"></div>
+  // 4. Keep <div id="root"></div> empty for JS browsers (zero flash) and put static fallback inside <noscript>
   if (route.staticHTML) {
-    // Robust replacement targeting any spacing, quotes, or form of <div id="root">
     pageHtml = pageHtml.replace(
       /<div\s+id=["']?root["']?\s*>\s*<\/div>/gi,
-      `<div id="root">${route.staticHTML}</div>`
+      `<div id="root"></div>\n    <noscript>${route.staticHTML}</noscript>`
     );
   }
 

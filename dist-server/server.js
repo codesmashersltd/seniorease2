@@ -644,8 +644,11 @@ async function startServer() {
             return;
         }
         const normalizedPath = req.path.toLowerCase().replace(/\/$/, "") || "/";
-        // 1. Check if a pre-rendered static HTML file exists for this route (Production only)
-        if (!vite) {
+        const ua = (req.headers["user-agent"] || "").toLowerCase();
+        const isBotRequest = !ua ||
+            /(bot|crawl|spider|slurp|mediapartners|facebookexternalhit|facebot|twitterbot|linkedinbot|slackbot|whatsapp|discordbot|applebot|duckduckbot|baiduspider|yandex|stripe|curl|wget|python|node-fetch|axios|undici|got\/|go-http-client|java\/|postman|gptbot|claudebot|perplexity|oai-searchbot|chatgpt|lighthouse|pagespeed|headless|puppeteer|playwright)/i.test(ua);
+        // 1. Check if a pre-rendered static HTML file exists for normal browsers (Production only)
+        if (!vite && !isBotRequest) {
             let routeFile = normalizedPath;
             if (routeFile === "/") {
                 routeFile = "/index.html";
@@ -1517,9 +1520,14 @@ async function startServer() {
             // 5. Replace og:url tag if present
             const fullUrl = `https://www.senioreease.com${normalizedPath === "/" ? "" : normalizedPath}`;
             modifiedHtml = modifiedHtml.replace(/<meta\s+property="og:url"\s+content=".*?"\s*\/?>/gi, `<meta property="og:url" content="${fullUrl}" />`);
-            // 4. Inject static content inside <div id="root"></div>
-            if (staticHTML) {
+            // 4. Inject static content inside <div id="root"></div> only for non-JS bots/crawlers
+            // so human browsers never see a brief flash of fallback HTML before React mounts.
+            modifiedHtml = modifiedHtml.replace(/<noscript>[\s\S]*?<\/noscript>/gi, "");
+            if (staticHTML && isBotRequest) {
                 modifiedHtml = modifiedHtml.replace(/<div\s+id=["']?root["']?\s*>\s*<\/div>/gi, `<div id="root">${staticHTML}</div>`);
+            }
+            else if (staticHTML) {
+                modifiedHtml = modifiedHtml.replace(/<div\s+id=["']?root["']?\s*>\s*<\/div>/gi, `<div id="root"></div><noscript>${staticHTML}</noscript>`);
             }
             if (vite) {
                 try {
