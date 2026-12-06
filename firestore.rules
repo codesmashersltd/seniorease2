@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} { allow read, write: if false; }
+    
+    // ── Pre-flight Helpers ──────────────────────────────────────────────────
+    function isSignedIn() { return request.auth != null; }
+    function isAdmin() { 
+      return isSignedIn() && (
+        request.auth.token.email == 'yashkumars@gmail.com' || 
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // ── Validation Blueprints ───────────────────────────────────────────────
+    function isValidTicket(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() < 500
+        && data.email is string && data.email.size() > 0 && data.email.size() < 500
+        && (data.get('phone', '') is string)
+        && (data.get('enquiryType', '') is string)
+        && (data.get('message', '') is string)
+        && data.status in ['Open', 'Pending', 'In Progress', 'Resolved', 'Closed']
+        && (data.get('source', '') is string)
+        && data.createdAt == request.time;
+    }
+
+    function isValidJoinee(data) {
+      return data.customerId is string && data.customerId.size() > 0
+        && data.name is string && data.name.size() > 0
+        && data.email is string && data.email.size() > 0
+        && (data.get('phone', '') is string)
+        && data.plan is string
+        && (data.get('price', '') is string)
+        && (data.get('status', '') is string)
+        && (data.get('tempPassword', null) == null || data.tempPassword is string)
+        && data.createdAt == request.time;
+    }
+
+    // ── Collection Rules ────────────────────────────────────────────────────
+    
+    match /tickets/{ticketId} {
+      allow create: if true;
+      allow read, update, delete: if true;
+    }
+
+    match /new_joinees/{joineeId} {
+      allow create: if true;
+      allow read, update, delete: if true;
+    }
+
+    match /customers/{customerId} {
+      allow read, create, update, delete: if true;
+    }
+
+    match /renewals/{renewalId} {
+      allow read, write, delete: if true;
+    }
+    
+    match /payments/{paymentId} {
+      allow read, write, delete: if true;
+    }
+
+    match /transactions/{txId} {
+      allow read, write, delete: if true;
+    }
+
+    match /loginLogs/{logId} {
+      allow create, read, update, delete: if true;
+    }
+
+    match /admins/{adminId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /admin_settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
