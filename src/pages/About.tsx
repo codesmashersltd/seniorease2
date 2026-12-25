@@ -3,6 +3,7 @@ import { Heart, Shield, Users, CheckCircle2, Lightbulb, Smile, Clock, Phone, Map
 import { motion } from 'motion/react';
 import { usePageMeta } from '../hooks/usePageMeta';
 import aboutHeroImage from '../assets/images/seniors_learning_tablets_1784467977256.jpg';
+import { FacebookIcon, FACEBOOK_URL } from '../components/FacebookIcon';
 
 export default function About() {
   usePageMeta(
@@ -555,6 +556,7 @@ export default function About() {
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
             transition={{ delay: 0.2 }}
+            className="flex flex-col sm:flex-row items-center justify-center gap-4"
           >
             <Link
               to="/pricing"
@@ -562,6 +564,15 @@ export default function About() {
             >
               View Membership Plans
             </Link>
+            <a
+              href={FACEBOOK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2.5 bg-teal-700/60 hover:bg-[#1877F2] text-white border border-white/30 hover:border-[#1877F2] px-8 py-5 rounded-full font-bold text-lg transition-all duration-300 shadow-xl"
+            >
+              <FacebookIcon size={20} />
+              <span>Follow us on Facebook</span>
+            </a>
           </motion.div>
         </div>
       </section>

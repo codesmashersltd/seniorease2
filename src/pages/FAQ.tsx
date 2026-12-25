@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { HelpCircle, ArrowRight, Landmark, ShieldCheck, Calendar, Bell, RefreshCw, CheckCircle2, FileText } from 'lucide-react';
 import faqHeroImage from '../assets/images/seniors_faq_hero_1784468031510.jpg';
 import { usePageMeta } from '../hooks/usePageMeta';
+import { FacebookIcon, FACEBOOK_URL } from '../components/FacebookIcon';
 
 export default function FAQ() {
   usePageMeta(
@@ -360,12 +361,23 @@ export default function FAQ() {
           <p className="text-lg text-gray-600 mb-8 max-w-xl mx-auto">
             Our friendly, patient support team is always here to help you or your loved ones get started.
           </p>
-          <Link
-            to="/contact"
-            className="inline-flex items-center gap-2 bg-teal-600 text-white px-8 py-4 rounded-full font-bold text-lg hover:bg-teal-700 transition-colors shadow-lg"
-          >
-            Contact Us <ArrowRight size={20} />
-          </Link>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+            <Link
+              to="/contact"
+              className="inline-flex items-center gap-2 bg-teal-600 text-white px-8 py-4 rounded-full font-bold text-lg hover:bg-teal-700 transition-colors shadow-lg"
+            >
+              Contact Us <ArrowRight size={20} />
+            </Link>
+            <a
+              href={FACEBOOK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2.5 bg-white text-gray-800 hover:text-[#1877F2] border-2 border-gray-200 hover:border-[#1877F2]/40 px-8 py-4 rounded-full font-bold text-lg transition-colors shadow-sm"
+            >
+              <FacebookIcon size={20} className="text-[#1877F2]" />
+              <span>Follow us on Facebook</span>
+            </a>
+          </div>
         </div>
       </section>
     </div>

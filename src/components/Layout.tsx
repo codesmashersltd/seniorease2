@@ -3,6 +3,7 @@ import { Menu, X, HeartHandshake } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import JoinModal from './JoinModal';
 import WhatsAppButton from './WhatsAppButton';
+import { FacebookIcon, FACEBOOK_URL } from './FacebookIcon';
 
 export default function Layout() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -46,7 +47,8 @@ export default function Layout() {
       "addressCountry": "GB"
     },
     "sameAs": [
-      "https://www.senioreease.com"
+      "https://www.senioreease.com",
+      FACEBOOK_URL
     ]
   };
 
@@ -74,12 +76,12 @@ export default function Layout() {
             </div>
             
             {/* Desktop Menu */}
-            <nav className="hidden md:flex items-center space-x-8">
+            <nav className="hidden md:flex items-center md:space-x-4 lg:space-x-7">
               {navLinks.map((link) => (
                 <Link
                   key={link.name}
                   to={link.path}
-                  className={`text-base font-medium transition-colors ${
+                  className={`text-base font-medium transition-colors whitespace-nowrap ${
                     location.pathname === link.path
                       ? 'text-teal-600'
                       : 'text-gray-600 hover:text-teal-600'
@@ -88,9 +90,19 @@ export default function Layout() {
                   {link.name}
                 </Link>
               ))}
+              <a
+                href={FACEBOOK_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Follow SeniorEase on Facebook"
+                title="Follow SeniorEase on Facebook"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#1877F2]/10 text-[#1877F2] hover:bg-[#1877F2] hover:text-white transition-colors shrink-0"
+              >
+                <FacebookIcon size={18} />
+              </a>
               <button
                 onClick={() => setIsJoinModalOpen(true)}
-                className="bg-teal-600 text-white px-6 py-2.5 rounded-full font-medium hover:bg-teal-700 transition-colors shadow-sm hover:shadow-md cursor-pointer"
+                className="bg-teal-600 text-white px-6 py-2.5 rounded-full font-medium hover:bg-teal-700 transition-colors shadow-sm hover:shadow-md cursor-pointer whitespace-nowrap"
               >
                 Join Now
               </button>
@@ -126,7 +138,7 @@ export default function Layout() {
                   {link.name}
                 </Link>
               ))}
-              <div className="pt-4 px-3">
+              <div className="pt-4 px-3 space-y-3">
                 <button
                   onClick={() => {
                     setIsJoinModalOpen(true);
@@ -136,6 +148,16 @@ export default function Layout() {
                 >
                   Join Now
                 </button>
+                <a
+                  href={FACEBOOK_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setIsMenuOpen(false)}
+                  className="flex items-center justify-center gap-2.5 w-full bg-[#1877F2]/10 text-[#1877F2] px-6 py-3.5 rounded-xl font-semibold hover:bg-[#1877F2] hover:text-white transition-colors text-base"
+                >
+                  <FacebookIcon size={20} />
+                  <span>Follow us on Facebook</span>
+                </a>
               </div>
             </div>
           </div>
@@ -161,6 +183,18 @@ export default function Layout() {
               <p className="text-gray-300 text-sm leading-relaxed max-w-md">
                 SeniorEase is a Software as a Service (SaaS) monthly subscription platform providing non-medical digital assistance tools and everyday admin support. Platform tools include smartphone learning resources, communication support, secure portal guidance, scam awareness tracking, and a support ticketing system.
               </p>
+              <div className="mt-6 flex items-center gap-3">
+                <a
+                  href={FACEBOOK_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Follow SeniorEase on Facebook"
+                  className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-gray-800 hover:bg-[#1877F2] text-gray-100 hover:text-white border border-gray-700 hover:border-[#1877F2] transition-all duration-200 text-sm font-medium shadow-sm"
+                >
+                  <FacebookIcon size={18} />
+                  <span>Follow us on Facebook</span>
+                </a>
+              </div>
             </div>
             
             <div>
@@ -253,6 +287,20 @@ export default function Layout() {
                 <p className="flex flex-col gap-0.5">
                   <span className="text-gray-400 text-xs font-semibold uppercase tracking-wider">Email</span>
                   <a href="mailto:support@senioreease.com" className="hover:text-white text-gray-200 transition-colors break-all">support@senioreease.com</a>
+                </p>
+                <p className="flex flex-col gap-1">
+                  <span className="text-gray-400 text-xs font-semibold uppercase tracking-wider">Social</span>
+                  <a
+                    href={FACEBOOK_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-gray-200 hover:text-white transition-colors group"
+                  >
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#1877F2] text-white group-hover:scale-105 transition-transform">
+                      <FacebookIcon size={14} />
+                    </span>
+                    <span>Facebook</span>
+                  </a>
                 </p>
               </div>
             </div>

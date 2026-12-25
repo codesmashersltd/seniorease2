@@ -7,6 +7,7 @@ import { db } from '../lib/firebase';
 import { isSpamContent } from '../lib/spamFilter';
 import contactHeroImage from '../assets/images/seniors_contact_hero_1784468041599.jpg';
 import { usePageMeta } from '../hooks/usePageMeta';
+import { FacebookIcon, FACEBOOK_URL } from '../components/FacebookIcon';
 
 export default function Contact() {
   usePageMeta(
@@ -117,6 +118,15 @@ export default function Contact() {
                 <span className="flex items-center gap-1.5 bg-white/5 px-3.5 py-2 rounded-xl border border-white/10">
                   ✉️ Fast Email Response
                 </span>
+                <a
+                  href={FACEBOOK_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 bg-[#1877F2]/20 hover:bg-[#1877F2] text-blue-100 hover:text-white px-3.5 py-2 rounded-xl border border-[#1877F2]/40 transition-colors"
+                >
+                  <FacebookIcon size={16} />
+                  <span>SeniorEase on Facebook</span>
+                </a>
               </div>
             </motion.div>
 
@@ -230,6 +240,30 @@ export default function Contact() {
                   <div>
                     <h3 className="font-bold text-gray-900 mb-1">Business Hours</h3>
                     <p className="text-gray-600">Monday to Friday<br/>9:00 AM – 5:30 PM (UK Time, GMT/BST)</p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-4">
+                  <a
+                    href={FACEBOOK_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Visit SeniorEase on Facebook"
+                    className="bg-[#1877F2] hover:bg-[#166fe5] p-3 rounded-xl text-white shrink-0 transition-colors"
+                  >
+                    <FacebookIcon size={24} />
+                  </a>
+                  <div>
+                    <h3 className="font-bold text-gray-900 mb-1">Facebook</h3>
+                    <a
+                      href={FACEBOOK_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-teal-600 hover:underline font-medium"
+                    >
+                      facebook.com/SeniorEaseUK
+                    </a>
+                    <p className="text-gray-600 text-sm mt-0.5">Follow us for helpful tech tips, scam alerts, and community updates.</p>
                   </div>
                 </div>
               </div>

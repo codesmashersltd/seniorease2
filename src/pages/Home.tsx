@@ -5,6 +5,7 @@ import JoinModal from '../components/JoinModal';
 import heroImage from '../assets/images/se121_1784612335331.jpg';
 import featureImage from '../assets/images/senior_couple_computer_1784467962096.jpg';
 import { usePageMeta } from '../hooks/usePageMeta';
+import { FacebookIcon, FACEBOOK_URL } from '../components/FacebookIcon';
 
 export default function Home() {
   usePageMeta(
@@ -317,6 +318,17 @@ Through our portal, you can request educate on common everyday tasks such as:</p
             >
               Book a Free Intro Call
             </button>
+          </div>
+          <div className="mt-8 flex justify-center">
+            <a
+              href={FACEBOOK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2.5 text-gray-700 hover:text-[#1877F2] font-semibold transition-colors px-5 py-2.5 rounded-full bg-white border border-gray-200 hover:border-[#1877F2]/40 shadow-sm"
+            >
+              <FacebookIcon size={18} className="text-[#1877F2]" />
+              <span>Follow SeniorEase on Facebook</span>
+            </a>
           </div>
         </div>
       </section>

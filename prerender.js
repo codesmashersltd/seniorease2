@@ -46,6 +46,12 @@ const footerHTML = `
       <p style="margin-top: 10px; font-size: 0.8rem; color: #64748b; max-width: 750px; margin-left: auto; margin-right: auto; line-height: 1.5;">
         <strong style="color: #2dd4bf;">Important Notice:</strong> SeniorEase (senioreease.com) is a digital technology learning and support SaaS service for older adults. We are an independent UK technology support platform and are <span style="text-decoration: underline; color: #99f6e4;">not affiliated</span> with any senior living, residential care homes, or property discovery platforms.
       </p>
+      <p style="margin-top: 15px;">
+        <a href="https://www.facebook.com/SeniorEaseUK/" target="_blank" rel="noopener noreferrer" aria-label="Follow SeniorEase on Facebook" style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 9999px; background: #1877F2; color: white; text-decoration: none; font-weight: 600; font-size: 0.85rem;">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.236 2.686.236v2.97h-1.513c-1.491 0-1.956.93-1.956 1.886v2.267h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"/></svg>
+          <span>Follow us on Facebook</span>
+        </a>
+      </p>
       <p style="margin-top: 15px; display: flex; justify-content: center; flex-wrap: wrap; gap: 15px;">
         <a href="/terms" style="color: #0d9488; text-decoration: none;">Terms & Conditions</a>
         <a href="/privacy" style="color: #0d9488; text-decoration: none;">Privacy Policy</a>
@@ -415,6 +421,7 @@ const routes = [
             <p style="font-size: 1.1rem; color: #334155; margin-bottom: 15px;"><strong>Mobile:</strong> <a href="tel:+441800180060" style="color: #0d9488; text-decoration: none; font-weight: 600;">+441800180060</a></p>
             <p style="font-size: 1.1rem; color: #334155; margin-bottom: 15px;"><strong>Email Support:</strong> <a href="mailto:support@senioreease.com" style="color: #0d9488; text-decoration: none; font-weight: 600;">support@senioreease.com</a></p>
             <p style="font-size: 1.1rem; color: #334155; margin-bottom: 15px;"><strong>Business Address:</strong> SeniorEase, 14/2E Docklands Business Centre, 10-16 Tiller Road, London, E14 8PX</p>
+            <p style="font-size: 1.1rem; color: #334155; margin-bottom: 15px;"><strong>Facebook:</strong> <a href="https://www.facebook.com/SeniorEaseUK/" target="_blank" rel="noopener noreferrer" style="color: #1877F2; text-decoration: none; font-weight: 600;">facebook.com/SeniorEaseUK</a></p>
             <p style="font-size: 1.1rem; color: #334155; margin-bottom: 0;"><strong>Office Hours:</strong> Monday to Friday, 9:00 AM – 5:30 PM (UK Time, GMT/BST)</p>
           </div>
         </main>
