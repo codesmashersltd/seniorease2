@@ -1,12 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LogIn, User, AlertCircle, CheckCircle2, X, LogOut, Info, HeartHandshake, Loader2, Lock, ShieldAlert, ShieldCheck, CreditCard, Receipt, Download, Calendar, Printer, FileText, Banknote, Building2, ChevronRight, Clock } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { Link, useSearchParams } from 'react-router-dom';
 import { isSpamContent } from '../lib/spamFilter';
 import { generateInvoicePDF } from '../lib/generateInvoicePDF';
 import { usePageMeta } from '../hooks/usePageMeta';
+import {
+  apiFetch,
+  fetchSession,
+  loginRequest,
+  logoutRequest,
+  refreshSessionRequest,
+  signupRequest,
+  type AuthUser,
+} from '../lib/authClient';
 import loginBgImage from '../assets/images/seniors_login_portal_hero_1785144603212.jpg';
 
 export default function MyAccount() {
@@ -15,8 +22,14 @@ export default function MyAccount() {
     "Access your SeniorEase customer dashboard to manage your SeniorEase subscription, view session histories, and request assistance."
   );
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [customerName, setCustomerName] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
   const [customerId, setCustomerId] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -25,18 +38,22 @@ export default function MyAccount() {
   const [showTicketModal, setShowTicketModal] = useState(false);
   const [generatedTicket, setGeneratedTicket] = useState('');
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [mustChangePassword, setMustChangePassword] = useState(false);
-  const [docId, setDocId] = useState('');
 
-  // Forgot Password State
+  // Forgot / Reset Password State
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [fpEmail, setFpEmail] = useState('');
-  const [fpCustomerId, setFpCustomerId] = useState('');
   const [fpSuccess, setFpSuccess] = useState(false);
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetComplete, setResetComplete] = useState(false);
 
   // Safeguarding & Caregiver Protection Controls State
   const [calmPacing, setCalmPacing] = useState(true);
@@ -88,88 +105,97 @@ export default function MyAccount() {
   const [isProcessingPay, setIsProcessingPay] = useState(false);
   const [paySuccessMsg, setPaySuccessMsg] = useState('');
 
+  const applySessionUser = (user: AuthUser) => {
+    setAuthUser(user);
+    setCustomerName(user.name);
+    setCustomerEmail(user.email);
+    setCustomerId(user.customerId);
+    setPhone(user.phone || '');
+    setIsCancelled(user.status === 'Pending Cancellation');
+    setIsLoggedIn(true);
+    if (user.mustChangePassword) {
+      setMustChangePassword(true);
+      setShowChangePassword(true);
+    }
+  };
+
+  useEffect(() => {
+    const tokenParam = searchParams.get('resetToken');
+    if (tokenParam && tokenParam.length >= 16) {
+      setResetToken(tokenParam);
+      setShowForgotPassword(false);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const session = await fetchSession();
+      if (!active) return;
+      if (session?.user) {
+        applySessionUser(session.user);
+        if (session.expiresAt - Date.now() < 15 * 60 * 1000) {
+          refreshSessionRequest().catch(() => {});
+        }
+      }
+      setCheckingSession(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+
+    if (!identifier.trim() || !password) {
+      setError('Please enter your email or Customer ID and password.');
+      return;
+    }
 
     setLoading(true);
     try {
-      // Demo Details Bypass
-      if (customerId.trim().toUpperCase() === 'DEMO' && password.trim() === '123456') {
-        setCustomerName('Demo User');
-        setCustomerId('DEMO');
-        setPhone('00000 000000');
-        await addDoc(collection(db, 'loginLogs'), {
-          customerName: 'Demo User',
-          customerId: 'DEMO',
-          email: 'demo@senioreease.com',
-          source: 'Web Dashboard Login (Demo)',
-          timestamp: serverTimestamp()
-        });
-        setError('');
-        setIsLoggedIn(true);
-        setLoading(false);
+      const result = await loginRequest(identifier.trim(), password);
+      if (!result.ok || !result.data) {
+        setError(result.error || 'Invalid credentials. Please check your details and try again.');
         return;
       }
+      setPassword('');
+      applySessionUser(result.data.user);
+    } catch {
+      setError('A system error occurred. Please try again later.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-      if (customerName.trim() === '' || customerId.trim() === '' || password.trim() === '') {
-        setError('Please enter your Name, Unique Customer ID, and Password.');
-        setLoading(false);
-        return;
-      }
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
 
-      const { query, where, getDocs } = await import('firebase/firestore');
-      const q = query(collection(db, 'customers'), where('id', '==', customerId.trim()));
-      const querySnapshot = await getDocs(q);
+    if (!customerName.trim() || !customerEmail.trim() || password.length < 8) {
+      setError('Please provide your full name, a valid email, and a password of at least 8 characters.');
+      return;
+    }
 
-      if (querySnapshot.empty) {
-        setError('Account not found. Only registered paid customers can access the dashboard.');
-        setLoading(false);
-        return;
-      }
-
-      const doc = querySnapshot.docs[0];
-      const customerData = doc.data();
-      setDocId(doc.id);
-      
-      // Strict status check for deactivated / suspended accounts
-      if (customerData.status === 'Deactivated' || customerData.status === 'Suspended') {
-        setError(`Your account has been deactivated / suspended by administration.${customerData.statusReason ? ` Reason: ${customerData.statusReason}.` : ''} Please contact support at support@senioreease.com.`);
-        setLoading(false);
-        return;
-      }
-
-      // Strict password and name validation
-      if (customerData.password !== password.trim()) {
-        setError('Invalid password. Please check your credentials.');
-        setLoading(false);
-        return;
-      }
-
-      // Optional: Name validation (can be loose or strict)
-      if (customerData.name.toLowerCase() !== customerName.trim().toLowerCase()) {
-        setError('Customer name does not match our records.');
-        setLoading(false);
-        return;
-      }
-
-      setPhone(customerData.phone || '07700 900000');
-      if (customerData.mustChangePassword) {
-        setMustChangePassword(true);
-        setShowChangePassword(true);
-      }
-      
-      await addDoc(collection(db, 'loginLogs'), {
-        customerName: customerName,
-        customerId: customerId,
-        email: customerData.email || '',
-        source: 'Web Dashboard Login',
-        timestamp: serverTimestamp()
+    setLoading(true);
+    try {
+      const result = await signupRequest({
+        name: customerName.trim(),
+        email: customerEmail.trim(),
+        password,
+        phone: phone.trim(),
       });
-
-      setError('');
-      setIsLoggedIn(true);
-    } catch (err) {
-      console.error("Error logging user session:", err);
+      if (!result.ok || !result.data) {
+        setError(result.error || 'Could not create your account. Please try again.');
+        return;
+      }
+      setPassword('');
+      applySessionUser(result.data.user);
+    } catch {
       setError('A system error occurred. Please try again later.');
     } finally {
       setLoading(false);
@@ -178,87 +204,165 @@ export default function MyAccount() {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    setError('');
+    setSuccessMsg('');
+    if (!currentPassword) {
+      setError('Please enter your current password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError('New passwords do not match.');
       return;
     }
 
     setLoading(true);
     try {
-      const { doc, updateDoc } = await import('firebase/firestore');
-      await updateDoc(doc(db, 'customers', docId), {
-        password: newPassword,
-        mustChangePassword: false,
-        updatedAt: serverTimestamp()
+      const res = await apiFetch('/api/account/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error || 'Unable to update password.');
+        return;
+      }
       setShowChangePassword(false);
       setMustChangePassword(false);
-      setPassword(newPassword);
-      setError('');
-      alert('Password updated successfully!');
-    } catch (err: any) {
-      console.error('Password update error:', err);
-      setError('Error updating password: ' + err.message);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setSuccessMsg('Password updated successfully.');
+    } catch {
+      setError('Error updating password. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleForgotPassword = (e: React.FormEvent) => {
+  const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (fpEmail.trim() === '' || fpCustomerId.trim() === '') {
-      setError('Please enter both your Email and Unique Customer ID.');
+    setError('');
+    if (!fpEmail.trim()) {
+      setError('Please enter your email address.');
       return;
     }
-    setError('');
-    setFpSuccess(true);
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/password-reset/request', {
+        method: 'POST',
+        body: JSON.stringify({ email: fpEmail.trim() }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error || 'Unable to request password reset right now.');
+        return;
+      }
+      setFpSuccess(true);
+    } catch {
+      setError('Network error while requesting password reset.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleSignOut = () => {
+  const handleResetConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!resetToken) return;
+    if (resetNewPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/password-reset/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ token: resetToken, newPassword: resetNewPassword }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error || 'Invalid or expired reset link.');
+        return;
+      }
+      setResetComplete(true);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      searchParams.delete('resetToken');
+      setSearchParams(searchParams, { replace: true });
+    } catch {
+      setError('Could not reset password. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logoutRequest();
+    setAuthUser(null);
     setIsLoggedIn(false);
     setCustomerName('');
+    setCustomerEmail('');
     setCustomerId('');
+    setIdentifier('');
     setPhone('');
     setPassword('');
     setIsCancelled(false);
+    setShowChangePassword(false);
+    setMustChangePassword(false);
     setError('');
+    setSuccessMsg('');
   };
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
     setIsCancelled(true);
     setShowCancelModal(false);
+    try {
+      await apiFetch('/api/records', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'subscription',
+          title: 'Subscription Cancellation Requested',
+          body: `Customer ${customerId || customerName} requested cancellation from the member portal.`,
+          status: 'Pending Cancellation',
+        }),
+      });
+    } catch {
+      // Keep confirmation visible even if record sync fails
+    }
   };
 
   const handleRequestLearning = async (serviceName: string) => {
     if (isSpamContent(serviceName) || isSpamContent(customerName)) {
-      alert("We were unable to submit your request. Promotional or marketing content detected.");
+      setError('We were unable to submit your request. Promotional or marketing content detected.');
       return;
     }
     try {
-      const randomTicketNumber = Math.floor(100000 + Math.random() * 900000);
-      const ticketStr = `TKT-${randomTicketNumber}`;
-      setGeneratedTicket(ticketStr);
-      
-      await addDoc(collection(db, 'tickets'), {
-        ticketId: ticketStr,
-        name: customerName || 'Account User',
-        email: customerName ? `${customerName.replace(/\s+/g, '').toLowerCase()}@member.local` : 'member@local.com',
-        phone: phone || 'Logged in Member',
-        enquiryType: serviceName,
-        message: serviceName,
-        status: 'Open',
-        source: 'Web',
-        createdAt: serverTimestamp()
+      const res = await apiFetch('/api/records', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'ticket',
+          title: serviceName,
+          body: `Learning support request submitted by ${customerName || 'Member'} (${customerId}).`,
+          status: 'Open',
+        }),
       });
-
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error || 'Unable to generate ticket at this time.');
+        return;
+      }
+      setGeneratedTicket(payload.record?.id || `TKT-${Math.floor(100000 + Math.random() * 900000)}`);
       setShowTicketModal(true);
-    } catch (err) {
-      console.error(err);
-      alert('Unable to generate ticket at this time. Please try again.');
+    } catch {
+      setError('Unable to generate ticket at this time. Please try again.');
     }
   };
 
@@ -283,29 +387,28 @@ export default function MyAccount() {
       
       setInvoices(prev => [newRecord, ...prev]);
       setIsProcessingPay(false);
-      setPaySuccessMsg(`Payment of £17.99 processed successfully via ${paymentMethod}! Invoice ${newInvId} has been generated and saved to your records.`);
+      setPaySuccessMsg(`Payment of £17.99 recorded via ${paymentMethod}! Invoice ${newInvId} has been added to your account history.`);
       
       try {
-        await addDoc(collection(db, 'transactions'), {
-          invoiceId: newInvId,
-          customerId: customerId || 'DEMO',
-          customerName: customerName || 'Demo User',
-          amount: '£17.99',
-          method: paymentMethod,
-          date: serverTimestamp(),
-          status: 'Paid',
-          type: 'Direct Dashboard Renewal'
+        await apiFetch('/api/records', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'invoice',
+            title: `Renewal Invoice ${newInvId}`,
+            body: `Amount £17.99 via ${paymentMethod} (${newRecord.methodDetails})`,
+            status: 'Active',
+          }),
         });
-      } catch (err) {
-        console.error('Error logging transaction to Firestore:', err);
+      } catch {
+        // Non-blocking record sync
       }
-    }, 1200);
+    }, 800);
   };
 
   const handleDownloadInvoiceFile = (inv: any) => {
     generateInvoicePDF(inv, {
-      name: customerName || 'Demo Customer',
-      id: customerId || 'DEMO',
+      name: customerName || authUser?.name || 'Valued Member',
+      id: customerId || authUser?.customerId || 'MEMBER',
       phone: phone || '07700 900000',
     });
   };
@@ -395,75 +498,218 @@ export default function MyAccount() {
               <span className="text-xl font-bold tracking-wide text-white">SeniorEase</span>
             </div>
             
-            {!showForgotPassword ? (
+            {checkingSession ? (
+              <div className="flex flex-col items-center justify-center py-10 gap-3 text-teal-100">
+                <Loader2 className="h-8 w-8 animate-spin text-teal-300" />
+                <p className="text-sm">Checking your secure session...</p>
+              </div>
+            ) : resetToken ? (
               <>
-                <h1 className="text-3xl font-bold text-white mb-2 text-center">My Account</h1>
-                <p className="text-teal-100/80 text-center mb-8 text-sm">Enter your credentials to access your account.</p>
-                
-                <form onSubmit={handleLogin} className="space-y-6" autoComplete="off">
-                  <div>
-                    <label htmlFor="customerName" className="block text-sm font-medium text-teal-100 mb-2">
-                      Full Name
-                    </label>
-                    <input
-                      type="text"
-                      id="customerName"
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                      autoComplete="off"
-                      className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
-                      placeholder="e.g. John Doe"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="customerId" className="block text-sm font-medium text-teal-100 mb-2">
-                      Unique Customer ID
-                    </label>
-                    <input
-                      type="text"
-                      id="customerId"
-                      value={customerId}
-                      onChange={(e) => setCustomerId(e.target.value)}
-                      autoComplete="off"
-                      className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
-                      placeholder="e.g. SE-12345"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="password" className="block text-sm font-medium text-teal-100 mb-2">
-                      Password
-                    </label>
-                    <input
-                      type="password"
-                      id="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete="new-password"
-                      className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
-                      placeholder="••••••••"
-                    />
-                  </div>
-                  <div className="flex justify-end">
-                    <button 
-                      type="button"
+                <h1 className="text-2xl font-bold text-white mb-2 text-center">Set a New Password</h1>
+                {resetComplete ? (
+                  <div className="text-center py-6">
+                    <div className="w-16 h-16 bg-teal-500/20 text-teal-300 border border-teal-400/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                      <CheckCircle2 size={32} />
+                    </div>
+                    <p className="text-white font-bold text-lg mb-2">Password Reset Complete</p>
+                    <p className="text-teal-100/80 mb-6 text-sm leading-relaxed">
+                      Your password has been updated securely. Please sign in with your new password.
+                    </p>
+                    <button
                       onClick={() => {
-                        setShowForgotPassword(true);
+                        setResetToken(null);
+                        setResetComplete(false);
                         setError('');
-                      }} 
-                      className="text-sm font-bold text-teal-300 hover:text-teal-200 transition-colors"
+                      }}
+                      className="w-full bg-white/15 text-white px-6 py-3 rounded-xl font-bold hover:bg-white/25 transition-colors border border-white/20 shadow-sm"
                     >
-                      Forgot Password?
+                      Return to Sign In
                     </button>
                   </div>
-                  {error && <p className="text-red-400 bg-red-950/50 p-3 rounded-xl border border-red-500/30 text-sm mt-2">{error}</p>}
+                ) : (
+                  <form onSubmit={handleResetConfirm} className="space-y-5 mt-4">
+                    <div>
+                      <label htmlFor="resetNewPassword" className="block text-sm font-medium text-teal-100 mb-2">
+                        New Password (min 8 characters)
+                      </label>
+                      <input
+                        type="password"
+                        id="resetNewPassword"
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        autoComplete="new-password"
+                        required
+                        className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                        placeholder="••••••••"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="resetConfirmPassword" className="block text-sm font-medium text-teal-100 mb-2">
+                        Confirm New Password
+                      </label>
+                      <input
+                        type="password"
+                        id="resetConfirmPassword"
+                        value={resetConfirmPassword}
+                        onChange={(e) => setResetConfirmPassword(e.target.value)}
+                        autoComplete="new-password"
+                        required
+                        className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                        placeholder="••••••••"
+                      />
+                    </div>
+                    {error && <p className="text-red-400 bg-red-950/50 p-3 rounded-xl border border-red-500/30 text-sm">{error}</p>}
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Save New Password'}
+                    </button>
+                  </form>
+                )}
+              </>
+            ) : !showForgotPassword ? (
+              <>
+                <div className="flex rounded-xl bg-white/10 p-1 mb-6 border border-white/15">
                   <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg shadow-teal-950/50 flex items-center justify-center gap-2 disabled:opacity-50"
+                    type="button"
+                    onClick={() => { setAuthMode('login'); setError(''); }}
+                    className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${authMode === 'login' ? 'bg-teal-600 text-white shadow' : 'text-teal-100 hover:text-white'}`}
                   >
-                    {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Login'}
+                    Sign In
                   </button>
-                </form>
+                  <button
+                    type="button"
+                    onClick={() => { setAuthMode('signup'); setError(''); }}
+                    className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${authMode === 'signup' ? 'bg-teal-600 text-white shadow' : 'text-teal-100 hover:text-white'}`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+
+                {authMode === 'login' ? (
+                  <>
+                    <h1 className="text-3xl font-bold text-white mb-2 text-center">My Account</h1>
+                    <p className="text-teal-100/80 text-center mb-6 text-sm">Enter your email or Customer ID and password to sign in.</p>
+                    <form onSubmit={handleLogin} className="space-y-5" autoComplete="off">
+                      <div>
+                        <label htmlFor="identifier" className="block text-sm font-medium text-teal-100 mb-2">
+                          Email Address or Customer ID
+                        </label>
+                        <input
+                          type="text"
+                          id="identifier"
+                          value={identifier}
+                          onChange={(e) => setIdentifier(e.target.value)}
+                          autoComplete="username"
+                          required
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="e.g. name@example.co.uk or SE-12345"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="password" className="block text-sm font-medium text-teal-100 mb-2">
+                          Password
+                        </label>
+                        <input
+                          type="password"
+                          id="password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          autoComplete="current-password"
+                          required
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="••••••••"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <button 
+                          type="button"
+                          onClick={() => {
+                            setShowForgotPassword(true);
+                            setError('');
+                          }} 
+                          className="text-sm font-bold text-teal-300 hover:text-teal-200 transition-colors"
+                        >
+                          Forgot Password?
+                        </button>
+                      </div>
+                      {error && <p className="text-red-400 bg-red-950/50 p-3 rounded-xl border border-red-500/30 text-sm">{error}</p>}
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg shadow-teal-950/50 flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Sign In'}
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <>
+                    <h1 className="text-2xl font-bold text-white mb-2 text-center">Create Member Account</h1>
+                    <p className="text-teal-100/80 text-center mb-6 text-sm">Register securely to manage your SeniorEase requests and support history.</p>
+                    <form onSubmit={handleSignup} className="space-y-4" autoComplete="off">
+                      <div>
+                        <label htmlFor="signupName" className="block text-sm font-medium text-teal-100 mb-1.5">Full Name</label>
+                        <input
+                          type="text"
+                          id="signupName"
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          required
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="e.g. Margaret Smith"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="signupEmail" className="block text-sm font-medium text-teal-100 mb-1.5">Email Address</label>
+                        <input
+                          type="email"
+                          id="signupEmail"
+                          value={customerEmail}
+                          onChange={(e) => setCustomerEmail(e.target.value)}
+                          required
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="you@example.co.uk"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="signupPhone" className="block text-sm font-medium text-teal-100 mb-1.5">Phone Number (optional)</label>
+                        <input
+                          type="tel"
+                          id="signupPhone"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="e.g. 07700 900000"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="signupPassword" className="block text-sm font-medium text-teal-100 mb-1.5">Password (min 8 characters)</label>
+                        <input
+                          type="password"
+                          id="signupPassword"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          autoComplete="new-password"
+                          minLength={8}
+                          required
+                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
+                          placeholder="••••••••"
+                        />
+                      </div>
+                      {error && <p className="text-red-400 bg-red-950/50 p-3 rounded-xl border border-red-500/30 text-sm">{error}</p>}
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Create Account'}
+                      </button>
+                    </form>
+                  </>
+                )}
               </>
             ) : (
               <>
@@ -475,7 +721,7 @@ export default function MyAccount() {
                   }}
                   className="mb-6 text-sm font-bold text-teal-300 hover:text-teal-200 transition-colors flex items-center gap-1"
                 >
-                  &larr; Back to Login
+                  &larr; Back to Sign In
                 </button>
                 
                 <h1 className="text-3xl font-bold text-white mb-2 text-center">Reset Password</h1>
@@ -485,26 +731,25 @@ export default function MyAccount() {
                     <div className="w-16 h-16 bg-teal-500/20 text-teal-300 border border-teal-400/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
                       <CheckCircle2 size={32} />
                     </div>
-                    <p className="text-white font-bold text-lg mb-2">Instructions Sent!</p>
+                    <p className="text-white font-bold text-lg mb-2">Check Your Email</p>
                     <p className="text-teal-100/80 mb-6 text-sm leading-relaxed">
-                      If the details match an active account, securing password reset instructions have been sent to your email.
+                      If an active account matches that email address, we have sent a secure password reset link valid for 30 minutes.
                     </p>
                     <button
                       onClick={() => {
                         setShowForgotPassword(false);
                         setFpSuccess(false);
                         setFpEmail('');
-                        setFpCustomerId('');
                       }}
                       className="w-full bg-white/15 text-white px-6 py-3 rounded-xl font-bold hover:bg-white/25 transition-colors border border-white/20 shadow-sm"
                     >
-                      Return to Login
+                      Return to Sign In
                     </button>
                   </div>
                 ) : (
                   <>
                     <p className="text-teal-100/80 text-center mb-8 text-sm">
-                      Please enter your Email and Unique Customer ID to reset your password.
+                      Enter your registered email address to receive a one-time password reset link.
                     </p>
                     <form onSubmit={handleForgotPassword} className="space-y-6">
                       <div>
@@ -516,29 +761,18 @@ export default function MyAccount() {
                           id="fpEmail"
                           value={fpEmail}
                           onChange={(e) => setFpEmail(e.target.value)}
+                          required
                           className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
                           placeholder="your@email.com"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="fpCustomerId" className="block text-sm font-medium text-teal-100 mb-2">
-                          Unique Customer ID
-                        </label>
-                        <input
-                          type="text"
-                          id="fpCustomerId"
-                          value={fpCustomerId}
-                          onChange={(e) => setFpCustomerId(e.target.value)}
-                          className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder-teal-100/40 focus:bg-white/15 focus:ring-2 focus:ring-teal-400 focus:border-teal-400 transition-all outline-none"
-                          placeholder="e.g. SE-12345"
                         />
                       </div>
                       {error && <p className="text-red-400 bg-red-950/50 p-3 rounded-xl border border-red-500/30 text-sm mt-2">{error}</p>}
                       <button
                         type="submit"
-                        className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg shadow-teal-950/50"
+                        disabled={loading}
+                        className="w-full bg-gradient-to-r from-teal-500 to-emerald-600 text-white px-6 py-3.5 rounded-xl font-bold hover:from-teal-600 hover:to-emerald-700 transition-all shadow-lg shadow-teal-950/50 flex items-center justify-center gap-2 disabled:opacity-50"
                       >
-                        Reset Password
+                        {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Send Reset Link'}
                       </button>
                     </form>
                   </>
@@ -1322,8 +1556,8 @@ export default function MyAccount() {
               <div className="grid grid-cols-2 gap-4 mb-6 text-xs md:text-sm bg-gray-50 p-4 rounded-2xl border border-gray-100">
                 <div>
                   <p className="font-bold text-gray-400 uppercase text-[10px] tracking-wider mb-1">Billed To Customer</p>
-                  <p className="font-bold text-gray-900">{customerName || 'Demo Customer'}</p>
-                  <p className="text-gray-600">ID: {customerId || 'DEMO'}</p>
+                  <p className="font-bold text-gray-900">{customerName || authUser?.name || 'Valued Member'}</p>
+                  <p className="text-gray-600">ID: {customerId || authUser?.customerId || 'MEMBER'}</p>
                   <p className="text-gray-600">{phone || '07700 900000'}</p>
                 </div>
                 <div className="text-right">
@@ -1424,14 +1658,28 @@ export default function MyAccount() {
               
               <form onSubmit={handleChangePassword} className="space-y-4">
                 <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    autoComplete="current-password"
+                    className="w-full px-4 py-3 rounded-xl border border-gray-300 focus:ring-2 focus:ring-teal-500 outline-none"
+                    placeholder="Enter current password"
+                  />
+                </div>
+                <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">New Password</label>
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
+                    autoComplete="new-password"
                     className="w-full px-4 py-3 rounded-xl border border-gray-300 focus:ring-2 focus:ring-teal-500 outline-none"
-                    placeholder="Min 6 characters"
+                    placeholder="Min 8 characters"
                   />
                 </div>
                 <div>
@@ -1439,14 +1687,17 @@ export default function MyAccount() {
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
                     className="w-full px-4 py-3 rounded-xl border border-gray-300 focus:ring-2 focus:ring-teal-500 outline-none"
                     placeholder="Repeat password"
                   />
                 </div>
 
                 {error && <p className="text-red-500 text-sm">{error}</p>}
+                {successMsg && <p className="text-emerald-600 text-sm">{successMsg}</p>}
                 
                 <button
                   type="submit"

@@ -1,85 +1,95 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 0. Global Safety Net
-    match /{document=**} { allow read, write: if false; }
-    
-    // ── Pre-flight Helpers ──────────────────────────────────────────────────
-    function isSignedIn() { return request.auth != null; }
-    function isAdmin() { 
+    // 0. Global safety net — deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'yashkumars@gmail.com' || 
+        (request.auth.token.email == 'yashkumars@gmail.com' && request.auth.token.email_verified == true) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
-    function incoming() { return request.resource.data; }
-    function existing() { return resource.data; }
-    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
 
-    // ── Validation Blueprints ───────────────────────────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function hasNoPasswordFields(data) {
+      return !data.keys().hasAny(['password', 'tempPassword', 'passwordHash']);
+    }
+
+    // ── Validation Blueprints ────────────────────────────────────────────────
     function isValidTicket(data) {
-      return data.name is string && data.name.size() > 0 && data.name.size() < 500
-        && data.email is string && data.email.size() > 0 && data.email.size() < 500
-        && (data.get('phone', '') is string)
-        && (data.get('enquiryType', '') is string)
-        && (data.get('message', '') is string)
+      return hasNoPasswordFields(data)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 254
+        && (data.get('phone', '') is string && data.get('phone', '').size() <= 40)
+        && (data.get('enquiryType', '') is string && data.get('enquiryType', '').size() <= 160)
+        && (data.get('message', '') is string && data.get('message', '').size() <= 4000)
         && data.status in ['Open', 'Pending', 'In Progress', 'Resolved', 'Closed']
-        && (data.get('source', '') is string)
+        && (data.get('source', '') is string && data.get('source', '').size() <= 60)
         && data.createdAt == request.time;
     }
 
     function isValidJoinee(data) {
-      return data.customerId is string && data.customerId.size() > 0
-        && data.name is string && data.name.size() > 0
-        && data.email is string && data.email.size() > 0
-        && (data.get('phone', '') is string)
-        && data.plan is string
-        && (data.get('price', '') is string)
-        && (data.get('status', '') is string)
-        && (data.get('tempPassword', null) == null || data.tempPassword is string)
+      return hasNoPasswordFields(data)
+        && data.customerId is string && data.customerId.size() > 0 && data.customerId.size() <= 64
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 254
+        && (data.get('phone', '') is string && data.get('phone', '').size() <= 40)
+        && data.plan is string && data.plan.size() > 0 && data.plan.size() <= 120
+        && (data.get('price', '') is string && data.get('price', '').size() <= 30)
+        && (data.get('status', '') is string && data.get('status', '').size() <= 60)
+        && (data.get('message', '') is string && data.get('message', '').size() <= 4000)
         && data.createdAt == request.time;
     }
 
-    // ── Collection Rules ────────────────────────────────────────────────────
-    
+    // ── Collection Rules ─────────────────────────────────────────────────────
     match /tickets/{ticketId} {
-      allow create: if true;
-      allow read, update, delete: if true;
+      allow create: if isValidTicket(incoming());
+      allow read, update, delete: if isAdmin();
     }
 
     match /new_joinees/{joineeId} {
-      allow create: if true;
-      allow read, update, delete: if true;
+      allow create: if isValidJoinee(incoming());
+      allow read, update, delete: if isAdmin();
     }
 
     match /customers/{customerId} {
-      allow read, create, update, delete: if true;
+      allow read, create, update, delete: if isAdmin();
     }
 
     match /renewals/{renewalId} {
-      allow read, write, delete: if true;
+      allow read, write, delete: if isAdmin();
     }
-    
+
     match /payments/{paymentId} {
-      allow read, write, delete: if true;
+      allow read, write, delete: if isAdmin();
     }
 
     match /transactions/{txId} {
-      allow read, write, delete: if true;
+      allow read, write, delete: if isAdmin();
     }
 
     match /loginLogs/{logId} {
-      allow create, read, update, delete: if true;
+      allow read, write, delete: if isAdmin();
     }
 
     match /admins/{adminId} {
-      allow read: if true;
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == adminId);
       allow write: if isAdmin();
     }
 
     match /admin_settings/{settingId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
     }
   }
 }

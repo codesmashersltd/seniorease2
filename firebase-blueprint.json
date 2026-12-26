@@ -19,17 +19,21 @@
     },
     "NewJoinee": {
       "title": "New Joinee",
-      "description": "Represents a new registration before activation.",
+      "description": "Represents a new registration before activation (no plaintext passwords).",
       "type": "object",
       "properties": {
         "customerId": { "type": "string" },
         "name": { "type": "string" },
         "email": { "type": "string" },
         "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "postcode": { "type": "string" },
         "plan": { "type": "string" },
         "price": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "message": { "type": "string" },
         "status": { "type": "string" },
-        "tempPassword": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["customerId", "name", "email", "plan", "createdAt"]
@@ -38,11 +42,11 @@
   "firestore": {
     "/tickets/{ticketId}": {
       "schema": { "$ref": "#/entities/Ticket" },
-      "description": "Stores user inquiries and support tickets."
+      "description": "Stores user inquiries and support tickets (public create, admin read/update/delete)."
     },
     "/new_joinees/{joineeId}": {
       "schema": { "$ref": "#/entities/NewJoinee" },
-      "description": "Stores pending registrations."
+      "description": "Stores pending registrations without plaintext credentials (public create, admin read/update/delete)."
     }
   }
 }

@@ -1,11 +1,61 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 import Stripe from "stripe";
 import nodemailer from "nodemailer";
 import PDFDocument from "pdfkit";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
+import cookieParser from "cookie-parser";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import * as dotenv from "dotenv";
 import { fileURLToPath } from "url";
+import { db, schema } from "./server/db/index.js";
+import {
+  authenticate,
+  bootstrapEnvAdminIfConfigured,
+  canAccessRecord,
+  clearSessionCookie,
+  createSession,
+  GENERIC_LOGIN_ERROR,
+  generateOpaqueToken,
+  generateTemporaryPassword,
+  hashPassword,
+  PASSWORD_RESET_TTL_MS,
+  recordAuditLog,
+  requireCustomHeaderCsrf,
+  requireRole,
+  requireSessionCsrf,
+  revokeSession,
+  revokeUserSessions,
+  setSessionCookie,
+  sha256Hex,
+  toPublicUser,
+  verifyPassword,
+  type AuthenticatedRequest,
+} from "./server/security.js";
+import {
+  adminResetPasswordSchema,
+  adminUpdateRoleSchema,
+  adminUpdateStatusSchema,
+  adminUsersQuerySchema,
+  bootstrapAdminSchema,
+  changePasswordSchema,
+  checkoutSchema,
+  createRecordSchema,
+  idParamSchema,
+  loginSchema,
+  passwordResetConfirmSchema,
+  passwordResetRequestSchema,
+  recordQuerySchema,
+  sendWelcomeEmailSchema,
+  signupSchema,
+  updateRecordSchema,
+  validateBody,
+  validateParams,
+  validateQuery,
+} from "./server/validation.js";
 
 dotenv.config();
 
@@ -13,6 +63,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const rootPath = process.cwd();
+
+function escapeHtml(value: string): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 let stripeClient: Stripe | null = null;
 function getStripe(): Stripe {
@@ -57,7 +116,7 @@ function generateInvoicePDFBuffer({
   customerId,
   planName,
   planPrice,
-  tempPassword = "Welcome2026!",
+  tempPassword,
   invoiceUrl,
 }: {
   name: string;
@@ -168,8 +227,10 @@ function generateInvoicePDFBuffer({
       y += 14;
       doc.text(`Your Unique Customer ID is: ${customerId}.`, 50, y);
       y += 14;
-      doc.text(`Your secure temporary password for your account dashboard is: ${tempPassword} (you can change this after logging in).`, 50, y);
-      y += 20;
+      if (tempPassword) {
+        doc.text(`Your secure temporary password for your account dashboard is: ${tempPassword} (you can change this after logging in).`, 50, y);
+        y += 20;
+      }
       doc.text(
         "We have provisioned your software profile. Please click the payment link below or pay this invoice online to activate your Senior Ease subscription.",
         50,
@@ -264,7 +325,7 @@ async function sendWelcomeEmail({
   city?: string;
   postcode?: string;
   customerId: string;
-  tempPassword: string;
+  tempPassword?: string;
   planName: string;
   planPrice: string;
   invoiceUrl?: string;
@@ -334,8 +395,8 @@ Senior Ease Digital Ltd
       </div>
 
       <div style="padding: 24px 0;">
-        <p style="font-size: 16px;">Dear <strong>${name}</strong>,</p>
-        <p>Thank you for registering with <strong>Senior Ease</strong>! Your customer profile has been created and your official PDF Invoice (<strong>${displayPrice}/month</strong>) is attached to this email along with your Stripe payment link.</p>
+        <p style="font-size: 16px;">Dear <strong>${escapeHtml(name)}</strong>,</p>
+        <p>Thank you for registering with <strong>Senior Ease</strong>! Your customer profile has been created and your official PDF Invoice (<strong>${escapeHtml(displayPrice)}/month</strong>) is attached to this email along with your Stripe payment link.</p>
 
         ${isBacs ? `
           <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; padding: 18px; border-radius: 12px; margin: 20px 0;">
@@ -344,25 +405,25 @@ Senior Ease Digital Ltd
             </div>
             <h3 style="margin: 0 0 8px 0; color: #065f46; font-size: 16px; font-weight: bold;">Mandate Setup & Payment Clearing Timeline</h3>
             <p style="margin: 0; font-size: 13px; color: #047857; line-height: 1.5;">
-              Setting up a BACS Direct Debit mandate does <strong>not</strong> debit money immediately. Once you authorise your Stripe invoice (${displayPrice}), Stripe Bacs takes approximately <strong>7 business days</strong> to confirm with a new mandate (or ~4 business days with an existing mandate). Your membership activates upon confirmation, and you may cancel anytime via your My Account dashboard, email, or phone.
+              Setting up a BACS Direct Debit mandate does <strong>not</strong> debit money immediately. Once you authorise your Stripe invoice (${escapeHtml(displayPrice)}), Stripe Bacs takes approximately <strong>7 business days</strong> to confirm with a new mandate (or ~4 business days with an existing mandate). Your membership activates upon confirmation, and you may cancel anytime via your My Account dashboard, email, or phone.
             </p>
           </div>
         ` : ''}
 
         <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; padding: 18px; border-radius: 12px; margin: 24px 0;">
           <h3 style="margin: 0 0 10px 0; color: #166534; font-size: 16px;">🔑 Your Login Credentials</h3>
-          <p style="margin: 6px 0;"><strong>Unique Customer ID:</strong> <span style="font-family: monospace; font-size: 18px; color: #0d9488; font-weight: bold; background-color: #ccfbf1; padding: 2px 8px; border-radius: 4px;">${customerId}</span></p>
-          <p style="margin: 6px 0;"><strong>Temporary Password:</strong> <span style="font-family: monospace; font-size: 18px; color: #0d9488; font-weight: bold; background-color: #ccfbf1; padding: 2px 8px; border-radius: 4px;">${tempPassword}</span></p>
-          <p style="margin: 10px 0 0 0; font-size: 12px; color: #15803d; font-style: italic;">Use your Unique Customer ID and Temporary Password to sign in at our account dashboard.</p>
+          <p style="margin: 6px 0;"><strong>Unique Customer ID:</strong> <span style="font-family: monospace; font-size: 18px; color: #0d9488; font-weight: bold; background-color: #ccfbf1; padding: 2px 8px; border-radius: 4px;">${escapeHtml(customerId)}</span></p>
+          ${tempPassword ? `<p style="margin: 6px 0;"><strong>Temporary Password:</strong> <span style="font-family: monospace; font-size: 18px; color: #0d9488; font-weight: bold; background-color: #ccfbf1; padding: 2px 8px; border-radius: 4px;">${escapeHtml(tempPassword)}</span></p>` : ''}
+          <p style="margin: 10px 0 0 0; font-size: 12px; color: #15803d; font-style: italic;">Use your Unique Customer ID and password to sign in at our account dashboard.</p>
         </div>
 
         <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; padding: 18px; border-radius: 12px; margin: 24px 0;">
           <h3 style="margin: 0 0 10px 0; color: #334155; font-size: 16px;">📋 Subscription Plan Summary</h3>
-          <p style="margin: 6px 0;"><strong>Plan Selected:</strong> ${planName}</p>
-          <p style="margin: 6px 0;"><strong>Monthly Rate:</strong> ${displayPrice}/month</p>
+          <p style="margin: 6px 0;"><strong>Plan Selected:</strong> ${escapeHtml(planName)}</p>
+          <p style="margin: 6px 0;"><strong>Monthly Rate:</strong> ${escapeHtml(displayPrice)}/month</p>
           <p style="margin: 6px 0;"><strong>Payment Method:</strong> ${isBacs ? 'UK BACS Direct Debit (via Stripe Invoice)' : 'Credit / Debit Card (via Stripe Invoice)'}</p>
-          <p style="margin: 6px 0;"><strong>Invoice Amount (Due within 7 Days):</strong> ${displayPrice}</p>
-          <p style="margin: 6px 0;"><strong>Invoice Attachment:</strong> SeniorEase_Invoice_${customerId}.pdf</p>
+          <p style="margin: 6px 0;"><strong>Invoice Amount (Due within 7 Days):</strong> ${escapeHtml(displayPrice)}</p>
+          <p style="margin: 6px 0;"><strong>Invoice Attachment:</strong> SeniorEase_Invoice_${escapeHtml(customerId)}.pdf</p>
         </div>
 
         ${invoiceUrl ? `
@@ -440,8 +501,33 @@ Senior Ease Digital Ltd
   }
 }
 
+async function sendPasswordResetEmail({ to, name, resetUrl }: { to: string; name: string; resetUrl: string }) {
+  const transporter = getTransporter();
+  if (!transporter) {
+    return { success: false, error: "SMTP not configured" };
+  }
+  const smtpUser = (process.env.SMTP_USER || "").trim();
+  const from = process.env.SMTP_FROM || `"Senior Ease Support" <${smtpUser || "support@senioreease.com"}>`;
+  try {
+    await transporter.sendMail({
+      from,
+      replyTo: smtpUser || "support@senioreease.com",
+      to,
+      subject: "SeniorEase - Password Reset Instructions",
+      text: `Hello ${name},\n\nWe received a request to reset your SeniorEase password. Use the link below within 30 minutes:\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+      html: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color: #1e293b;"><h2 style="color: #0d9488;">SeniorEase Password Reset</h2><p>Hello <strong>${escapeHtml(name)}</strong>,</p><p>We received a request to reset your password. This link expires in 30 minutes:</p><p style="margin: 24px 0;"><a href="${escapeHtml(resetUrl)}" style="background:#0d9488;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;">Reset Password</a></p><p style="font-size:13px;color:#64748b;">If you did not request this change, you can safely ignore this email.</p></div>`,
+    });
+    return { success: true };
+  } catch (err: any) {
+    console.error("[Password Reset Email Error]", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
+
   const portArgIdx = process.argv.indexOf("--port");
   const cliPort = portArgIdx !== -1 ? Number(process.argv[portArgIdx + 1]) : NaN;
   const PORT =
@@ -451,6 +537,46 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === "production";
 
   console.log(`[Server] Starting in ${isProduction ? "PRODUCTION" : "DEVELOPMENT"} mode on port ${PORT}`);
+
+  // Seed optional env-configured bootstrap admin using Argon2id
+  await bootstrapEnvAdminIfConfigured();
+
+  // Point 4: Security headers via Helmet (iframe/popup-compatible for AI Studio preview & Firebase Google sign-in)
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
+      frameguard: false,
+    })
+  );
+
+  app.use(cookieParser());
+
+  // Point 4: Global rate limiter (100 requests / 15 min / IP)
+  const globalApiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 100,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.path === "/health" || req.path === "/stripe/webhook",
+    message: {
+      error: "Too many requests from this IP address. Please wait 15 minutes and try again.",
+    },
+  });
+
+  // Point 4: Strict auth rate limiter (5 attempts / 15 min / IP)
+  const strictAuthLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: "Too many authentication attempts. Please wait 15 minutes before trying again.",
+    },
+  });
+
+  app.use("/api", globalApiLimiter);
 
   app.use((req, res, next) => {
     console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
@@ -564,7 +690,7 @@ async function startServer() {
     }
   );
 
-  app.use(express.json());
+  app.use(express.json({ limit: "1mb" }));
 
   // ── API Routes ────────────────────────────────────────────────────────────
   app.get("/api/health", (req, res) => {
@@ -575,141 +701,963 @@ async function startServer() {
     res.send("✅ Admin server is alive at " + new Date().toISOString());
   });
 
-  app.post("/api/checkout", async (req, res) => {
-    try {
-      const { planPrice, planName, customerEmail, customerId, fullName, phone, address, city, postcode, paymentMethod = 'bacs', hasFreeTrial, tempPassword = "Welcome2026!" } = req.body;
-      const stripe = getStripe();
-      let paymentUrl = "";
-      let invoiceId = "";
-      let stripeError = null;
+  // ── Authentication, Sessions & RBAC Routes (Points 1, 2, 3, 4, 5) ─────────
+  app.get("/api/auth/setup-status", (_req, res) => {
+    const adminCountRow = db
+      .select({ count: sql<number>`count(*)` })
+      .from(schema.users)
+      .where(eq(schema.users.role, "admin"))
+      .get();
+    res.json({ needsAdminSetup: (adminCountRow?.count ?? 0) === 0 });
+  });
 
-      const rawKey = process.env.STRIPE_SECRET_KEY;
-      const isRealStripeKey = rawKey && rawKey.startsWith("sk_") && !rawKey.includes("your_stripe_secret_key");
+  // One-time initial admin bootstrap (locks permanently once any admin exists)
+  app.post(
+    "/api/auth/bootstrap-admin",
+    strictAuthLimiter,
+    requireCustomHeaderCsrf,
+    validateBody(bootstrapAdminSchema),
+    async (req, res) => {
+      try {
+        const adminCountRow = db
+          .select({ count: sql<number>`count(*)` })
+          .from(schema.users)
+          .where(eq(schema.users.role, "admin"))
+          .get();
 
-      if (isRealStripeKey) {
-        try {
-          const numericPrice = parseFloat((planPrice || "0").toString().replace(/[^0-9.]/g, ""));
-          let unitAmount = Math.round(numericPrice * 100);
-          if (!unitAmount || unitAmount <= 0) {
-            unitAmount = 2999; // Default £29.99
-          }
-
-          // 1. Create or retrieve Stripe Customer
-          const customer = await stripe.customers.create({
-            email: customerEmail,
-            name: fullName || customerEmail,
-            phone: phone || undefined,
-            address: (address || city || postcode) ? {
-              line1: address || undefined,
-              city: city || undefined,
-              postal_code: postcode || undefined,
-              country: "GB",
-            } : undefined,
-            metadata: {
-              customerId: customerId || "N/A",
-              plan: planName || "Senior Ease Plan"
-            }
-          });
-
-          // 2. Create Stripe Invoice FIRST with send_invoice collection method
-          const invoice = await stripe.invoices.create({
-            customer: customer.id,
-            collection_method: "send_invoice",
-            days_until_due: 7,
-            currency: "gbp",
-            description: `Welcome to Senior Ease!\nYour Unique Customer ID is: ${customerId || 'N/A'}.\nYour secure temporary password for your account dashboard is: ${tempPassword} (you can change this after logging in).\n\nWe have provisioned your software profile. Please click the payment link below or pay this invoice online to activate your Senior Ease subscription.`,
-            footer: `Senior Ease Subscription | Support Email: support@senioreease.com | Phone: +44 (0) 330 401 0019 | Customer ID: ${customerId || 'N/A'}`,
-            metadata: {
-              customerId: customerId || "N/A",
-              planName: planName || "",
-            }
-          });
-
-          // 3. Attach line item directly to the newly created invoice.id
-          await stripe.invoiceItems.create({
-            customer: customer.id,
-            invoice: invoice.id,
-            amount: unitAmount,
-            currency: "gbp",
-            description: `${planName || 'Senior Ease Plan'} - Monthly Subscription Coverage (${planPrice || '£29.99'}/mo) (Customer ID: ${customerId || 'N/A'})`,
-          });
-
-          // 4. Finalize the invoice to open state
-          const finalizedInvoice = await stripe.invoices.finalizeInvoice(invoice.id);
-          invoiceId = finalizedInvoice.id;
-
-          // 5. Send the invoice email directly to customer via Stripe
-          let sentInvoice = finalizedInvoice;
-          try {
-            sentInvoice = await stripe.invoices.sendInvoice(finalizedInvoice.id);
-            console.log(`[Stripe] Successfully sent invoice email to ${customerEmail} for Invoice ID: ${sentInvoice.id}`);
-          } catch (emailErr: any) {
-            console.warn("[Stripe] Could not send invoice email automatically:", emailErr.message);
-            stripeError = emailErr.message;
-          }
-
-          paymentUrl = sentInvoice.hosted_invoice_url || finalizedInvoice.hosted_invoice_url || "";
-        } catch (sErr: any) {
-          console.error("[Stripe API Call Failed]:", sErr.message);
-          stripeError = sErr.message;
+        if ((adminCountRow?.count ?? 0) > 0) {
+          res.status(403).json({ error: "Initial admin account has already been configured." });
+          return;
         }
-      } else {
-        console.log(`[Stripe Notice] No valid STRIPE_SECRET_KEY provided (key='${rawKey || 'none'}'). Skipping live Stripe API call.`);
+
+        const { name, email, password } = req.body;
+        const existingEmail = db.select().from(schema.users).where(eq(schema.users.email, email)).get();
+        if (existingEmail) {
+          res.status(409).json({ error: "An account with this email already exists." });
+          return;
+        }
+
+        const passwordHash = await hashPassword(password);
+        const now = Date.now();
+        const userId = crypto.randomUUID();
+        const customerId = `ADMIN-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+        db.insert(schema.users)
+          .values({
+            id: userId,
+            customerId,
+            email,
+            name,
+            passwordHash,
+            role: "admin",
+            plan: "Admin",
+            price: "£0.00",
+            status: "Active",
+            mustChangePassword: false,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+
+        const createdUser = db.select().from(schema.users).where(eq(schema.users.id, userId)).get()!;
+        const session = createSession(userId);
+        setSessionCookie(res, session.rawToken);
+        recordAuditLog({ actorUserId: userId, event: "Initial admin account bootstrapped", targetId: userId, ip: req.ip });
+
+        res.status(201).json({
+          user: toPublicUser(createdUser),
+          csrfToken: session.csrfToken,
+          expiresAt: session.expiresAt,
+        });
+      } catch (err: any) {
+        console.error("[Bootstrap Admin Error]", err.message);
+        res.status(500).json({ error: "Could not complete initial admin setup." });
+      }
+    }
+  );
+
+  // Public signup — ALWAYS assigns role='user' (never trusts client-supplied role)
+  app.post(
+    "/api/signup",
+    strictAuthLimiter,
+    requireCustomHeaderCsrf,
+    validateBody(signupSchema),
+    async (req, res) => {
+      try {
+        const { name, email, password, phone, address, city, postcode, plan, price } = req.body;
+        const existing = db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email)).get();
+        if (existing) {
+          res.status(409).json({ error: "Unable to create account with the provided details." });
+          return;
+        }
+
+        const passwordHash = await hashPassword(password);
+        const now = Date.now();
+        const userId = crypto.randomUUID();
+        const customerId = `SE-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+        db.insert(schema.users)
+          .values({
+            id: userId,
+            customerId,
+            email,
+            name,
+            phone,
+            address,
+            city,
+            postcode,
+            passwordHash,
+            role: "user",
+            plan,
+            price,
+            status: "Active",
+            mustChangePassword: false,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+
+        const createdUser = db.select().from(schema.users).where(eq(schema.users.id, userId)).get()!;
+        const session = createSession(userId);
+        setSessionCookie(res, session.rawToken);
+        recordAuditLog({ actorUserId: userId, event: "User signed up", targetId: customerId, ip: req.ip });
+
+        res.status(201).json({
+          user: toPublicUser(createdUser),
+          csrfToken: session.csrfToken,
+          expiresAt: session.expiresAt,
+        });
+      } catch (err: any) {
+        console.error("[Signup Error]", err.message);
+        res.status(500).json({ error: "Could not complete registration. Please try again." });
+      }
+    }
+  );
+
+  // Login — verifies password via Argon2id, generic error message on failure
+  app.post(
+    "/api/login",
+    strictAuthLimiter,
+    requireCustomHeaderCsrf,
+    validateBody(loginSchema),
+    async (req, res) => {
+      try {
+        const { identifier, password } = req.body;
+        const normalizedEmail = identifier.toLowerCase();
+        const normalizedCustomerId = identifier.toUpperCase();
+
+        const user = db
+          .select()
+          .from(schema.users)
+          .where(or(eq(schema.users.email, normalizedEmail), eq(schema.users.customerId, normalizedCustomerId)))
+          .get();
+
+        const valid = await verifyPassword(user?.passwordHash, password);
+        if (!user || !valid) {
+          recordAuditLog({ event: "Failed login attempt", targetId: null, ip: req.ip });
+          res.status(401).json({ error: GENERIC_LOGIN_ERROR });
+          return;
+        }
+
+        if (user.status === "Suspended" || user.status === "Deactivated") {
+          res.status(403).json({ error: GENERIC_LOGIN_ERROR });
+          return;
+        }
+
+        const session = createSession(user.id);
+        setSessionCookie(res, session.rawToken);
+        recordAuditLog({ actorUserId: user.id, event: "User signed in", targetId: user.customerId, ip: req.ip });
+
+        res.json({
+          user: toPublicUser(user),
+          csrfToken: session.csrfToken,
+          expiresAt: session.expiresAt,
+        });
+      } catch (err: any) {
+        console.error("[Login Error]", err.message);
+        res.status(500).json({ error: "An error occurred during sign in. Please try again." });
+      }
+    }
+  );
+
+  // Password reset request (generic response prevents account enumeration)
+  app.post(
+    "/api/password-reset/request",
+    strictAuthLimiter,
+    requireCustomHeaderCsrf,
+    validateBody(passwordResetRequestSchema),
+    async (req, res) => {
+      try {
+        const { email } = req.body;
+        const user = db.select().from(schema.users).where(eq(schema.users.email, email)).get();
+
+        if (user) {
+          const rawToken = generateOpaqueToken(32);
+          const tokenHash = sha256Hex(rawToken);
+          const now = Date.now();
+          db.insert(schema.passwordResets)
+            .values({
+              tokenHash,
+              userId: user.id,
+              expiresAt: now + PASSWORD_RESET_TTL_MS,
+              createdAt: now,
+            })
+            .run();
+
+          let baseAppUrl = (process.env.APP_URL || "").trim();
+          if (!baseAppUrl || baseAppUrl.includes("ais-dev") || baseAppUrl.includes("ais-pre")) {
+            baseAppUrl = "https://www.senioreease.com";
+          }
+          const resetUrl = `${baseAppUrl.replace(/\/$/, "")}/account?resetToken=${encodeURIComponent(rawToken)}`;
+          await sendPasswordResetEmail({ to: user.email, name: user.name, resetUrl });
+          recordAuditLog({ actorUserId: user.id, event: "Password reset requested", targetId: user.customerId, ip: req.ip });
+        }
+
+        res.json({
+          status: "ok",
+          message: "If an account matches that email address, password reset instructions have been sent.",
+        });
+      } catch (err: any) {
+        console.error("[Password Reset Request Error]", err.message);
+        res.status(500).json({ error: "Could not process password reset request." });
+      }
+    }
+  );
+
+  // Password reset confirm (single-use hashed token + Argon2id hash + revoke all sessions)
+  app.post(
+    "/api/password-reset/confirm",
+    strictAuthLimiter,
+    requireCustomHeaderCsrf,
+    validateBody(passwordResetConfirmSchema),
+    async (req, res) => {
+      try {
+        const { token, newPassword } = req.body;
+        const tokenHash = sha256Hex(token);
+        const now = Date.now();
+
+        const resetRow = db
+          .select()
+          .from(schema.passwordResets)
+          .where(
+            and(
+              eq(schema.passwordResets.tokenHash, tokenHash),
+              gt(schema.passwordResets.expiresAt, now),
+              isNull(schema.passwordResets.usedAt)
+            )
+          )
+          .get();
+
+        if (!resetRow) {
+          res.status(400).json({ error: "This password reset link is invalid or has expired." });
+          return;
+        }
+
+        const passwordHash = await hashPassword(newPassword);
+        db.update(schema.users)
+          .set({ passwordHash, mustChangePassword: false, updatedAt: now })
+          .where(eq(schema.users.id, resetRow.userId))
+          .run();
+
+        db.update(schema.passwordResets)
+          .set({ usedAt: now })
+          .where(eq(schema.passwordResets.tokenHash, tokenHash))
+          .run();
+
+        revokeUserSessions(resetRow.userId);
+        recordAuditLog({ actorUserId: resetRow.userId, event: "Password reset completed", targetId: resetRow.userId, ip: req.ip });
+
+        res.json({ status: "ok", message: "Password updated successfully. Please sign in with your new password." });
+      } catch (err: any) {
+        console.error("[Password Reset Confirm Error]", err.message);
+        res.status(500).json({ error: "Could not reset password." });
+      }
+    }
+  );
+
+  // Session inspection (returns authenticated user + session-bound CSRF token in memory)
+  app.get("/api/auth/me", authenticate, (req: AuthenticatedRequest, res) => {
+    res.json({
+      user: req.user,
+      csrfToken: req.authSession!.csrfToken,
+      expiresAt: req.authSession!.expiresAt,
+    });
+  });
+
+  // Session refresh (rotates opaque token & extends 1-hour cookie)
+  app.post("/api/auth/refresh", authenticate, requireSessionCsrf, (req: AuthenticatedRequest, res) => {
+    const oldIdHash = req.authSession!.idHash;
+    const userId = req.user!.id;
+    revokeSession(oldIdHash);
+    const nextSession = createSession(userId);
+    setSessionCookie(res, nextSession.rawToken);
+    res.json({
+      user: req.user,
+      csrfToken: nextSession.csrfToken,
+      expiresAt: nextSession.expiresAt,
+    });
+  });
+
+  // Logout (revokes server-side session and clears HttpOnly cookie)
+  app.post("/api/auth/logout", requireCustomHeaderCsrf, (req: AuthenticatedRequest, res) => {
+    const rawToken = req.cookies?.[ "se_session" ];
+    if (typeof rawToken === "string" && rawToken.length >= 16) {
+      revokeSession(sha256Hex(rawToken));
+    }
+    clearSessionCookie(res);
+    res.json({ status: "ok" });
+  });
+
+  // Authenticated change password (verifies current password + hashes new with Argon2id)
+  app.post(
+    "/api/account/change-password",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    requireSessionCsrf,
+    validateBody(changePasswordSchema),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { currentPassword, newPassword } = req.body;
+        const userRow = db.select().from(schema.users).where(eq(schema.users.id, req.user!.id)).get();
+        if (!userRow) {
+          res.status(404).json({ error: "Account not found." });
+          return;
+        }
+
+        const ok = await verifyPassword(userRow.passwordHash, currentPassword);
+        if (!ok) {
+          res.status(400).json({ error: "Current password is incorrect." });
+          return;
+        }
+
+        const passwordHash = await hashPassword(newPassword);
+        db.update(schema.users)
+          .set({ passwordHash, mustChangePassword: false, updatedAt: Date.now() })
+          .where(eq(schema.users.id, userRow.id))
+          .run();
+
+        // Revoke other active sessions for this user
+        revokeUserSessions(userRow.id, req.authSession!.idHash);
+        recordAuditLog({ actorUserId: userRow.id, event: "Password changed", targetId: userRow.customerId, ip: req.ip });
+
+        res.json({ status: "ok", message: "Password updated successfully." });
+      } catch (err: any) {
+        console.error("[Change Password Error]", err.message);
+        res.status(500).json({ error: "Could not update password." });
+      }
+    }
+  );
+
+  // ── Protected User Records Routes (RBAC + Ownership Check + Zod) ──────────
+  app.get(
+    "/api/records",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    validateQuery(recordQuerySchema),
+    (req: AuthenticatedRequest, res) => {
+      const q = (req as any).validatedQuery as { type?: string; status?: string; limit: number };
+      const conditions = [];
+
+      // Ownership restriction: standard users can ONLY list their own records
+      if (req.user!.role === "user") {
+        conditions.push(eq(schema.records.ownerId, req.user!.id));
+      }
+      if (q.type) {
+        conditions.push(eq(schema.records.type, q.type));
+      }
+      if (q.status) {
+        conditions.push(eq(schema.records.status, q.status));
       }
 
-      // Send direct Welcome & Login Credentials Email with PDF Attachment
-      const emailResult = await sendWelcomeEmail({
-        to: customerEmail,
-        name: fullName || customerEmail,
-        phone,
-        address,
-        city,
-        postcode,
-        customerId: customerId || "N/A",
-        tempPassword: tempPassword,
-        planName: planName || "Senior Ease Membership",
-        planPrice: planPrice || "£29.99",
-        invoiceUrl: paymentUrl,
-        paymentMethod,
-        hasFreeTrial: Boolean(hasFreeTrial)
+      const rows = conditions.length
+        ? db
+            .select()
+            .from(schema.records)
+            .where(and(...conditions))
+            .orderBy(desc(schema.records.createdAt))
+            .limit(q.limit)
+            .all()
+        : db.select().from(schema.records).orderBy(desc(schema.records.createdAt)).limit(q.limit).all();
+
+      res.json({ records: rows });
+    }
+  );
+
+  app.get(
+    "/api/records/:id",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    validateParams(idParamSchema),
+    (req: AuthenticatedRequest, res) => {
+      const record = db.select().from(schema.records).where(eq(schema.records.id, req.params.id)).get();
+      if (!record) {
+        res.status(404).json({ error: "Record not found." });
+        return;
+      }
+      if (!canAccessRecord(req.user!, record.ownerId, record.customerId)) {
+        res.status(403).json({ error: "Forbidden: you do not have access to this record." });
+        return;
+      }
+      res.json({ record });
+    }
+  );
+
+  app.post(
+    "/api/records",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    requireSessionCsrf,
+    validateBody(createRecordSchema),
+    (req: AuthenticatedRequest, res) => {
+      const now = Date.now();
+      const id = `REC-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+      const { type, title, body, status } = req.body;
+
+      db.insert(schema.records)
+        .values({
+          id,
+          ownerId: req.user!.id,
+          customerId: req.user!.customerId,
+          type,
+          title,
+          body,
+          status,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+
+      const created = db.select().from(schema.records).where(eq(schema.records.id, id)).get();
+      recordAuditLog({ actorUserId: req.user!.id, event: `Created ${type} record`, targetId: id, ip: req.ip });
+      res.status(201).json({ record: created });
+    }
+  );
+
+  app.patch(
+    "/api/records/:id",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    validateBody(updateRecordSchema),
+    (req: AuthenticatedRequest, res) => {
+      const existing = db.select().from(schema.records).where(eq(schema.records.id, req.params.id)).get();
+      if (!existing) {
+        res.status(404).json({ error: "Record not found." });
+        return;
+      }
+      if (!canAccessRecord(req.user!, existing.ownerId, existing.customerId)) {
+        res.status(403).json({ error: "Forbidden: you cannot modify this record." });
+        return;
+      }
+
+      db.update(schema.records)
+        .set({
+          title: req.body.title ?? existing.title,
+          body: req.body.body ?? existing.body,
+          status: req.body.status ?? existing.status,
+          updatedAt: Date.now(),
+        })
+        .where(eq(schema.records.id, existing.id))
+        .run();
+
+      const updated = db.select().from(schema.records).where(eq(schema.records.id, existing.id)).get();
+      res.json({ record: updated });
+    }
+  );
+
+  app.delete(
+    "/api/records/:id",
+    authenticate,
+    requireRole("user", "staff", "admin"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    (req: AuthenticatedRequest, res) => {
+      const existing = db.select().from(schema.records).where(eq(schema.records.id, req.params.id)).get();
+      if (!existing) {
+        res.status(404).json({ error: "Record not found." });
+        return;
+      }
+      if (!canAccessRecord(req.user!, existing.ownerId, existing.customerId)) {
+        res.status(403).json({ error: "Forbidden: you cannot delete this record." });
+        return;
+      }
+
+      db.delete(schema.records).where(eq(schema.records.id, existing.id)).run();
+      recordAuditLog({ actorUserId: req.user!.id, event: "Deleted record", targetId: existing.id, ip: req.ip });
+      res.json({ status: "ok" });
+    }
+  );
+
+  // ── Protected Staff & Admin Routes ────────────────────────────────────────
+  app.get(
+    "/api/admin/users",
+    authenticate,
+    requireRole("admin", "staff"),
+    validateQuery(adminUsersQuerySchema),
+    (req, res) => {
+      const q = (req as any).validatedQuery as { role?: "admin" | "staff" | "user"; search?: string; limit: number };
+      const conditions = [];
+      if (q.role) {
+        conditions.push(eq(schema.users.role, q.role));
+      }
+
+      const rawRows = conditions.length
+        ? db
+            .select({
+              id: schema.users.id,
+              customerId: schema.users.customerId,
+              email: schema.users.email,
+              name: schema.users.name,
+              phone: schema.users.phone,
+              role: schema.users.role,
+              plan: schema.users.plan,
+              price: schema.users.price,
+              status: schema.users.status,
+              statusReason: schema.users.statusReason,
+              mustChangePassword: schema.users.mustChangePassword,
+              createdAt: schema.users.createdAt,
+              updatedAt: schema.users.updatedAt,
+            })
+            .from(schema.users)
+            .where(and(...conditions))
+            .orderBy(desc(schema.users.createdAt))
+            .limit(q.limit)
+            .all()
+        : db
+            .select({
+              id: schema.users.id,
+              customerId: schema.users.customerId,
+              email: schema.users.email,
+              name: schema.users.name,
+              phone: schema.users.phone,
+              role: schema.users.role,
+              plan: schema.users.plan,
+              price: schema.users.price,
+              status: schema.users.status,
+              statusReason: schema.users.statusReason,
+              mustChangePassword: schema.users.mustChangePassword,
+              createdAt: schema.users.createdAt,
+              updatedAt: schema.users.updatedAt,
+            })
+            .from(schema.users)
+            .orderBy(desc(schema.users.createdAt))
+            .limit(q.limit)
+            .all();
+
+      const users = q.search
+        ? rawRows.filter((u) => {
+            const needle = q.search!.toLowerCase();
+            return (
+              u.name.toLowerCase().includes(needle) ||
+              u.email.toLowerCase().includes(needle) ||
+              u.customerId.toLowerCase().includes(needle)
+            );
+          })
+        : rawRows;
+
+      res.json({ users });
+    }
+  );
+
+  app.get(
+    "/api/admin/users/:id",
+    authenticate,
+    requireRole("admin", "staff"),
+    validateParams(idParamSchema),
+    (req, res) => {
+      const user = db
+        .select({
+          id: schema.users.id,
+          customerId: schema.users.customerId,
+          email: schema.users.email,
+          name: schema.users.name,
+          phone: schema.users.phone,
+          address: schema.users.address,
+          city: schema.users.city,
+          postcode: schema.users.postcode,
+          role: schema.users.role,
+          plan: schema.users.plan,
+          price: schema.users.price,
+          status: schema.users.status,
+          statusReason: schema.users.statusReason,
+          mustChangePassword: schema.users.mustChangePassword,
+          createdAt: schema.users.createdAt,
+          updatedAt: schema.users.updatedAt,
+        })
+        .from(schema.users)
+        .where(eq(schema.users.id, req.params.id))
+        .get();
+
+      if (!user) {
+        res.status(404).json({ error: "User not found." });
+        return;
+      }
+      res.json({ user });
+    }
+  );
+
+  app.patch(
+    "/api/admin/users/:id/status",
+    authenticate,
+    requireRole("admin", "staff"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    validateBody(adminUpdateStatusSchema),
+    (req: AuthenticatedRequest, res) => {
+      const target = db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).get();
+      if (!target) {
+        res.status(404).json({ error: "User not found." });
+        return;
+      }
+      if (target.role === "admin" && req.user!.role !== "admin") {
+        res.status(403).json({ error: "Only administrators can modify another admin account." });
+        return;
+      }
+
+      db.update(schema.users)
+        .set({ status: req.body.status, statusReason: req.body.reason || "", updatedAt: Date.now() })
+        .where(eq(schema.users.id, target.id))
+        .run();
+
+      if (req.body.status === "Suspended" || req.body.status === "Deactivated") {
+        revokeUserSessions(target.id);
+      }
+
+      recordAuditLog({
+        actorUserId: req.user!.id,
+        event: `Status changed to ${req.body.status}`,
+        targetId: target.customerId,
+        ip: req.ip,
       });
 
-      res.json({
-        status: "success",
-        url: paymentUrl,
-        invoice_id: invoiceId,
-        customerId,
-        tempPassword,
-        stripeError,
-        emailResult
-      });
-    } catch (error: any) {
-      console.error("[Checkout Error]", error);
-      res.status(500).json({ status: "error", message: error.message });
+      res.json({ status: "ok", newStatus: req.body.status });
     }
-  });
+  );
 
-  app.post("/api/send-welcome-email", async (req, res) => {
-    try {
-      const { email, name, phone, address, city, postcode, customerId, tempPassword = "Welcome2026!", planName = "Senior Ease Membership", planPrice = "£17.99", invoiceUrl } = req.body;
-      const result = await sendWelcomeEmail({
-        to: email,
-        name: name || email,
-        phone,
-        address,
-        city,
-        postcode,
-        customerId: customerId || "N/A",
-        tempPassword,
-        planName,
-        planPrice,
-        invoiceUrl
-      });
-      res.json({ status: "success", result });
-    } catch (err: any) {
-      res.status(500).json({ status: "error", message: err.message });
+  app.post(
+    "/api/admin/users/:id/reset-password",
+    authenticate,
+    requireRole("admin", "staff"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    validateBody(adminResetPasswordSchema),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const target = db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).get();
+        if (!target) {
+          res.status(404).json({ error: "User not found." });
+          return;
+        }
+        if (target.role === "admin" && req.user!.role !== "admin") {
+          res.status(403).json({ error: "Only administrators can reset an admin password." });
+          return;
+        }
+
+        const tempPass = req.body.newPassword || generateTemporaryPassword();
+        const passwordHash = await hashPassword(tempPass);
+
+        db.update(schema.users)
+          .set({ passwordHash, mustChangePassword: true, updatedAt: Date.now() })
+          .where(eq(schema.users.id, target.id))
+          .run();
+
+        revokeUserSessions(target.id);
+        recordAuditLog({
+          actorUserId: req.user!.id,
+          event: "Admin reset user password",
+          targetId: target.customerId,
+          ip: req.ip,
+        });
+
+        await sendWelcomeEmail({
+          to: target.email,
+          name: target.name,
+          customerId: target.customerId,
+          tempPassword: tempPass,
+          planName: target.plan,
+          planPrice: target.price,
+        });
+
+        res.json({
+          status: "ok",
+          message: "Temporary password has been generated (Argon2id hashed) and emailed to the user.",
+        });
+      } catch (err: any) {
+        console.error("[Admin Password Reset Error]", err.message);
+        res.status(500).json({ error: "Could not reset password." });
+      }
     }
-  });
+  );
+
+  // Admin-only role management
+  app.patch(
+    "/api/admin/users/:id/role",
+    authenticate,
+    requireRole("admin"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    validateBody(adminUpdateRoleSchema),
+    (req: AuthenticatedRequest, res) => {
+      const target = db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).get();
+      if (!target) {
+        res.status(404).json({ error: "User not found." });
+        return;
+      }
+
+      if (target.role === "admin" && req.body.role !== "admin") {
+        const adminCountRow = db
+          .select({ count: sql<number>`count(*)` })
+          .from(schema.users)
+          .where(eq(schema.users.role, "admin"))
+          .get();
+        if ((adminCountRow?.count ?? 0) <= 1) {
+          res.status(400).json({ error: "Cannot demote the last remaining administrator." });
+          return;
+        }
+      }
+
+      db.update(schema.users)
+        .set({ role: req.body.role, updatedAt: Date.now() })
+        .where(eq(schema.users.id, target.id))
+        .run();
+
+      recordAuditLog({
+        actorUserId: req.user!.id,
+        event: `Role changed to ${req.body.role}`,
+        targetId: target.customerId,
+        ip: req.ip,
+      });
+
+      res.json({ status: "ok", role: req.body.role });
+    }
+  );
+
+  // Admin-only delete user
+  app.delete(
+    "/api/admin/users/:id",
+    authenticate,
+    requireRole("admin"),
+    requireSessionCsrf,
+    validateParams(idParamSchema),
+    (req: AuthenticatedRequest, res) => {
+      if (req.params.id === req.user!.id) {
+        res.status(400).json({ error: "You cannot delete your own administrator account." });
+        return;
+      }
+      const target = db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).get();
+      if (!target) {
+        res.status(404).json({ error: "User not found." });
+        return;
+      }
+
+      db.delete(schema.users).where(eq(schema.users.id, target.id)).run();
+      recordAuditLog({ actorUserId: req.user!.id, event: "Deleted user account", targetId: target.customerId, ip: req.ip });
+      res.json({ status: "ok" });
+    }
+  );
+
+  app.get(
+    "/api/admin/audit-logs",
+    authenticate,
+    requireRole("admin", "staff"),
+    (_req, res) => {
+      const logs = db
+        .select()
+        .from(schema.auditLogs)
+        .orderBy(desc(schema.auditLogs.createdAt))
+        .limit(100)
+        .all();
+      res.json({ logs });
+    }
+  );
+
+  app.post(
+    "/api/checkout",
+    requireCustomHeaderCsrf,
+    validateBody(checkoutSchema),
+    async (req, res) => {
+      try {
+        const {
+          planPrice,
+          planName,
+          customerEmail,
+          customerId: requestedCustomerId,
+          fullName,
+          phone,
+          address,
+          city,
+          postcode,
+          paymentMethod = "bacs",
+          hasFreeTrial,
+        } = req.body;
+
+        const customerId = requestedCustomerId || `SE-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+        const generatedTempPassword = generateTemporaryPassword();
+
+        // Provision user account securely with Argon2id hash if not already present (never stores/logs plaintext)
+        const existingUser = db.select().from(schema.users).where(eq(schema.users.email, customerEmail)).get();
+        if (!existingUser) {
+          const passwordHash = await hashPassword(generatedTempPassword);
+          const now = Date.now();
+          db.insert(schema.users)
+            .values({
+              id: crypto.randomUUID(),
+              customerId,
+              email: customerEmail,
+              name: fullName || customerEmail,
+              phone: phone || "",
+              address: address || "",
+              city: city || "",
+              postcode: postcode || "",
+              passwordHash,
+              role: "user",
+              plan: planName,
+              price: String(planPrice),
+              status: "Active",
+              mustChangePassword: true,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+          recordAuditLog({ event: "Checkout provisioned user account", targetId: customerId, ip: req.ip });
+        }
+
+        const stripe = getStripe();
+        let paymentUrl = "";
+        let invoiceId = "";
+        let stripeError = null;
+
+        const rawKey = process.env.STRIPE_SECRET_KEY;
+        const isRealStripeKey = rawKey && rawKey.startsWith("sk_") && !rawKey.includes("your_stripe_secret_key");
+
+        if (isRealStripeKey) {
+          try {
+            const numericPrice = parseFloat(String(planPrice || "0").replace(/[^0-9.]/g, ""));
+            let unitAmount = Math.round(numericPrice * 100);
+            if (!unitAmount || unitAmount <= 0) {
+              unitAmount = 2999; // Default £29.99
+            }
+
+            const customer = await stripe.customers.create({
+              email: customerEmail,
+              name: fullName || customerEmail,
+              phone: phone || undefined,
+              address: address || city || postcode ? {
+                line1: address || undefined,
+                city: city || undefined,
+                postal_code: postcode || undefined,
+                country: "GB",
+              } : undefined,
+              metadata: {
+                customerId,
+                plan: planName || "Senior Ease Plan",
+              },
+            });
+
+            const invoice = await stripe.invoices.create({
+              customer: customer.id,
+              collection_method: "send_invoice",
+              days_until_due: 7,
+              currency: "gbp",
+              description: `Welcome to Senior Ease!\nYour Unique Customer ID is: ${customerId}.\nPlease check your welcome email for your account dashboard sign-in instructions.\n\nWe have provisioned your software profile. Please click the payment link below or pay this invoice online to activate your Senior Ease subscription.`,
+              footer: `Senior Ease Subscription | Support Email: support@senioreease.com | Phone: +44 (0) 330 401 0019 | Customer ID: ${customerId}`,
+              metadata: {
+                customerId,
+                planName: planName || "",
+              },
+            });
+
+            await stripe.invoiceItems.create({
+              customer: customer.id,
+              invoice: invoice.id,
+              amount: unitAmount,
+              currency: "gbp",
+              description: `${planName || "Senior Ease Plan"} - Monthly Subscription Coverage (${planPrice || "£29.99"}/mo) (Customer ID: ${customerId})`,
+            });
+
+            const finalizedInvoice = await stripe.invoices.finalizeInvoice(invoice.id);
+            invoiceId = finalizedInvoice.id;
+
+            let sentInvoice = finalizedInvoice;
+            try {
+              sentInvoice = await stripe.invoices.sendInvoice(finalizedInvoice.id);
+              console.log(`[Stripe] Successfully sent invoice email to ${customerEmail} for Invoice ID: ${sentInvoice.id}`);
+            } catch (emailErr: any) {
+              console.warn("[Stripe] Could not send invoice email automatically:", emailErr.message);
+              stripeError = emailErr.message;
+            }
+
+            paymentUrl = sentInvoice.hosted_invoice_url || finalizedInvoice.hosted_invoice_url || "";
+          } catch (sErr: any) {
+            console.error("[Stripe API Call Failed]:", sErr.message);
+            stripeError = sErr.message;
+          }
+        } else {
+          console.log("[Stripe Notice] No live STRIPE_SECRET_KEY configured. Skipping live Stripe API call.");
+        }
+
+        // Send Welcome Email (temporary password is only emailed for newly provisioned users, never returned in JSON)
+        const emailResult = await sendWelcomeEmail({
+          to: customerEmail,
+          name: fullName || customerEmail,
+          phone,
+          address,
+          city,
+          postcode,
+          customerId,
+          tempPassword: existingUser ? undefined : generatedTempPassword,
+          planName: planName || "Senior Ease Membership",
+          planPrice: String(planPrice || "£29.99"),
+          invoiceUrl: paymentUrl,
+          paymentMethod,
+          hasFreeTrial: Boolean(hasFreeTrial),
+        });
+
+        res.json({
+          status: "success",
+          url: paymentUrl,
+          invoice_id: invoiceId,
+          customerId,
+          stripeError,
+          emailResult,
+        });
+      } catch (error: any) {
+        console.error("[Checkout Error]", error.message);
+        res.status(500).json({ status: "error", message: "Could not initialize checkout request." });
+      }
+    }
+  );
+
+  app.post(
+    "/api/send-welcome-email",
+    authenticate,
+    requireRole("admin"),
+    requireSessionCsrf,
+    validateBody(sendWelcomeEmailSchema),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { email, name, phone, address, city, postcode, customerId, planName, planPrice, invoiceUrl } = req.body;
+        const result = await sendWelcomeEmail({
+          to: email,
+          name: name || email,
+          phone,
+          address,
+          city,
+          postcode,
+          customerId: customerId || "N/A",
+          planName,
+          planPrice,
+          invoiceUrl,
+        });
+        recordAuditLog({ actorUserId: req.user!.id, event: "Dispatched welcome email", targetId: customerId || email, ip: req.ip });
+        res.json({ status: "success", result });
+      } catch (err: any) {
+        console.error("[Send Welcome Email Error]", err.message);
+        res.status(500).json({ status: "error", message: "Failed to dispatch email." });
+      }
+    }
+  );
 
 
   // ── Static / SPA Serving ──────────────────────────────────────────────────
@@ -1651,8 +2599,8 @@ async function startServer() {
                 <h2>2. Technologies We Actually Use (Strictly Necessary Only)</h2>
                 <p><strong>SeniorEase does not use advertising cookies, behavioural profiling, social media tracking pixels, or third-party marketing analytics tools (such as Google Analytics) on senioreease.com.</strong> We only use strictly necessary technologies required to deliver the features you request:</p>
                 <ul>
-                  <li><strong>Firebase Authentication &amp; Firestore (IndexedDB &amp; localStorage):</strong> Keeps customers securely signed into the My Account portal and loads subscription and support details.</li>
-                  <li><strong>SeniorEase Admin Portal Session (localStorage):</strong> Used exclusively for authorised SeniorEase staff logging into the internal administration dashboard.</li>
+                  <li><strong>SeniorEase Session Cookie (HttpOnly, Secure, SameSite=Lax):</strong> Keeps customers and authorised staff securely signed in for up to 1 hour with server-side verification and CSRF protection. Never stored in localStorage.</li>
+                  <li><strong>Firebase Authentication (IndexedDB):</strong> Supports optional Google sign-in for authorised administrators.</li>
                   <li><strong>Stripe Hosted Invoices &amp; Payment Pages (Stripe domain cookies):</strong> When you open an emailed invoice or pay via Stripe (card or Stripe Bacs Direct Debit), Stripe sets strictly necessary cookies for payment session integrity, security, and fraud prevention.</li>
                 </ul>
                 <h2>3. Third-Party Payment Processing (Stripe)</h2>

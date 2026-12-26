@@ -886,8 +886,8 @@ const routes = [
           <h2>2. Technologies We Actually Use (Strictly Necessary Only)</h2>
           <p><strong>SeniorEase does not use advertising cookies, behavioural profiling, social media tracking pixels, or third-party marketing analytics tools (such as Google Analytics) on senioreease.com.</strong> We only use strictly necessary technologies required to deliver the features you request:</p>
           <ul>
-            <li><strong>Firebase Authentication &amp; Firestore (IndexedDB &amp; localStorage):</strong> Keeps customers securely signed into the My Account portal and loads subscription and support details.</li>
-            <li><strong>SeniorEase Admin Portal Session (localStorage):</strong> Used exclusively for authorised SeniorEase staff logging into the internal administration dashboard.</li>
+            <li><strong>SeniorEase Session Cookie (HttpOnly, Secure, SameSite=Lax):</strong> Keeps customers and authorised staff securely signed in for up to 1 hour with server-side verification and CSRF protection. Never stored in localStorage.</li>
+            <li><strong>Firebase Authentication (IndexedDB):</strong> Supports optional Google sign-in for authorised administrators.</li>
             <li><strong>Stripe Hosted Invoices &amp; Payment Pages (Stripe domain cookies):</strong> When you open an emailed invoice or pay via Stripe (card or Stripe Bacs Direct Debit), Stripe sets strictly necessary cookies for payment session integrity, security, and fraud prevention.</li>
           </ul>
           <h2>3. Third-Party Payment Processing (Stripe)</h2>

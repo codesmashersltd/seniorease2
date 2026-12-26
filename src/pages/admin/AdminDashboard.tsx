@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
 import { isSpamContent } from '../../lib/spamFilter';
+import { apiFetch, fetchSession, logoutRequest, type AuthUser, type UserRole } from '../../lib/authClient';
 import { 
   collection, 
   query, 
@@ -96,7 +97,13 @@ export default function AdminDashboard() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminUid, setNewAdminUid] = useState('');
-  const [primaryPassword, setPrimaryPassword] = useState('123456');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [serverUsers, setServerUsers] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [currentAdminPassword, setCurrentAdminPassword] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [pwUpdateMsg, setPwUpdateMsg] = useState<{ success: boolean; message: string } | null>(null);
   const navigate = useNavigate();
 
   const [pwdSearch, setPwdSearch] = useState('');
@@ -104,119 +111,125 @@ export default function AdminDashboard() {
   const [resetActionType, setResetActionType] = useState<'generate' | 'custom'>('generate');
   const [resetCustomPwd, setResetCustomPwd] = useState('');
   const [resetStatus, setResetStatus] = useState<{ success: boolean; message: string } | null>(null);
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [viewingTicket, setViewingTicket] = useState<any | null>(null);
 
   const [evidenceCustomer, setEvidenceCustomer] = useState<any | null>(null);
   const [copiedEvidenceSummary, setCopiedEvidenceSummary] = useState(false);
   const [evidenceSearchId, setEvidenceSearchId] = useState('');
 
-  const togglePasswordVisibility = (docId: string) => {
-    setVisiblePasswords(prev => ({
-      ...prev,
-      [docId]: !prev[docId]
-    }));
-  };
-
-  const copyToClipboard = (text: string, docId: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(docId);
-    setTimeout(() => {
-      setCopiedId(null);
-    }, 2000);
-  };
-
-  const generateRandomString = (length = 8) => {
-    const chars = 'abcdefghijklmnopqrstuvwxyz';
-    let result = '';
-    for (let i = 0; i < length; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
+  const loadServerAdminData = async () => {
+    try {
+      const [usersRes, logsRes] = await Promise.all([
+        apiFetch('/api/admin/users'),
+        apiFetch('/api/admin/audit-logs'),
+      ]);
+      if (usersRes.ok) {
+        const payload = await usersRes.json();
+        setServerUsers(Array.isArray(payload.users) ? payload.users : []);
+      }
+      if (logsRes.ok) {
+        const payload = await logsRes.json();
+        setAuditLogs(Array.isArray(payload.logs) ? payload.logs : []);
+      }
+    } catch {
+      // Non-blocking
     }
-    return result;
   };
 
   const handlePasswordReset = async () => {
     setResetStatus(null);
     if (!resetUniqueId.trim()) {
-      setResetStatus({ success: false, message: 'Please enter a Unique ID.' });
+      setResetStatus({ success: false, message: 'Please enter a Unique ID or Email.' });
       return;
     }
 
-    const cleanedId = resetUniqueId.trim().toUpperCase();
-    
-    // Find customer in data.customers
-    let customer = data.customers.find((c: any) => c.id?.trim()?.toUpperCase() === cleanedId);
-    let isNewJoinee = false;
-    let joineeDocId = '';
-    
-    if (!customer) {
-      // Check in new_joinees
-      const joinee = data.newJoinees.find((j: any) => j.customerId?.trim()?.toUpperCase() === cleanedId);
-      if (joinee) {
-        customer = joinee;
-        isNewJoinee = true;
-        joineeDocId = joinee.id;
-      }
-    }
+    const cleanedId = resetUniqueId.trim().toLowerCase();
+    const targetUser = serverUsers.find(
+      (u: any) =>
+        u.customerId?.toLowerCase() === cleanedId ||
+        u.id?.toLowerCase() === cleanedId ||
+        u.email?.toLowerCase() === cleanedId
+    );
 
-    if (!customer) {
-      setResetStatus({ 
-        success: false, 
-        message: `No active customer or new joinee found with Unique ID "${cleanedId}". Please verify the ID.` 
+    if (!targetUser) {
+      setResetStatus({
+        success: false,
+        message: `No registered account found matching "${resetUniqueId.trim()}".`,
       });
       return;
     }
 
-    let newPass = '';
-    if (resetActionType === 'generate') {
-      newPass = generateRandomString(8);
-    } else {
-      if (!resetCustomPwd.trim() || resetCustomPwd.trim().length < 4) {
-        setResetStatus({ success: false, message: 'Custom password must be at least 4 characters.' });
+    const payload: Record<string, string> = {};
+    if (resetActionType === 'custom') {
+      if (!resetCustomPwd || resetCustomPwd.length < 8) {
+        setResetStatus({ success: false, message: 'Custom password must be at least 8 characters.' });
         return;
       }
-      newPass = resetCustomPwd.trim();
+      payload.newPassword = resetCustomPwd;
     }
 
     try {
-      if (isNewJoinee) {
-        const docRef = doc(db, 'new_joinees', joineeDocId);
-        await updateDoc(docRef, {
-          tempPassword: newPass,
-          status: 'Password Generated',
-          updatedAt: serverTimestamp()
-        });
-      } else {
-        const docRef = doc(db, 'customers', customer.docId || customer.id);
-        await updateDoc(docRef, {
-          password: newPass,
-          mustChangePassword: true,
-          updatedAt: serverTimestamp()
-        });
-      }
-
-      await addDoc(collection(db, 'loginLogs'), {
-        customerName: customer.name || 'User',
-        customerId: customer.customerId || customer.id || cleanedId,
-        email: customer.email || '',
-        source: `Admin Action: Password Reset (${newPass})`,
-        timestamp: serverTimestamp()
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(targetUser.id)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
       });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResetStatus({ success: false, message: result.error || 'Could not reset password.' });
+        return;
+      }
 
       setResetStatus({
         success: true,
-        message: `Successfully set password to "${newPass}" for ${customer.name} (${customer.customerId || customer.id || cleanedId}).`
+        message: result.message || `A new Argon2id-hashed temporary password has been generated and emailed to ${targetUser.email}.`,
       });
-
-      if (resetActionType === 'custom') {
-        setResetCustomPwd('');
-      }
+      setResetCustomPwd('');
+      await loadServerAdminData();
     } catch (err: any) {
       setResetStatus({
         success: false,
-        message: `Error resetting password: ${err.message}`
+        message: `Error resetting password: ${err.message}`,
       });
+    }
+  };
+
+  const handleServerRoleChange = async (userId: string, role: UserRole) => {
+    try {
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(payload.error || 'Could not update role.');
+        return;
+      }
+      await loadServerAdminData();
+    } catch (err: any) {
+      alert('Error updating role: ' + err.message);
+    }
+  };
+
+  const handleServerStatusChange = async (userId: string, status: string) => {
+    let reason = '';
+    if (status === 'Suspended' || status === 'Deactivated') {
+      const input = window.prompt(`Specify reason for setting account status to "${status}":`, '');
+      if (input === null) return;
+      reason = input.trim();
+    }
+    try {
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reason }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(payload.error || 'Could not update account status.');
+        return;
+      }
+      await loadServerAdminData();
+    } catch (err: any) {
+      alert('Error updating status: ' + err.message);
     }
   };
 
@@ -225,102 +238,96 @@ export default function AdminDashboard() {
   }, [activeTab]);
 
   useEffect(() => {
-    const unsubAuth = auth.onAuthStateChanged((user) => {
-      const hasLocalAccess = localStorage.getItem('admin_access') === 'true';
-      if (!user && !hasLocalAccess) {
-        navigate('/admin');
-      }
-    });
+    let mounted = true;
+    const unsubs: Array<() => void> = [];
 
-    // Fetch primary credentials if exists
-    const fetchCreds = async () => {
-      const docSnap = await getDocs(query(collection(db, 'admin_settings')));
-      const creds = docSnap.docs.find(d => d.id === 'credentials');
-      if (creds?.exists()) {
-        setPrimaryPassword(creds.data().password);
+    const attachFirestoreListeners = () => {
+      if (!auth.currentUser) {
+        setLoading(false);
+        return;
       }
+
+      unsubs.push(
+        onSnapshot(collection(db, 'tickets'), (snap) => {
+          const rawTickets = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          const tickets: any[] = [];
+          rawTickets.forEach((t: any) => {
+            if (isSpamContent(t)) {
+              deleteDoc(doc(db, 'tickets', t.id)).catch(() => {});
+            } else {
+              tickets.push(t);
+            }
+          });
+          tickets.sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+          setData(prev => ({ ...prev, tickets }));
+        }, () => setLoading(false))
+      );
+
+      unsubs.push(
+        onSnapshot(collection(db, 'loginLogs'), (snap) => {
+          setData(prev => ({ ...prev, logs: snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a: any, b: any) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0)) }));
+        }, () => setLoading(false))
+      );
+
+      unsubs.push(
+        onSnapshot(collection(db, 'customers'), (snap) => {
+          setData(prev => ({ ...prev, customers: snap.docs.map(d => ({ docId: d.id, ...d.data(), id: d.data().id || d.id })) }));
+        }, () => setLoading(false))
+      );
+
+      unsubs.push(
+        onSnapshot(collection(db, 'new_joinees'), (snap) => {
+          const rawJoinees = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          const newJoinees: any[] = [];
+          rawJoinees.forEach((j: any) => {
+            if (isSpamContent(j)) {
+              deleteDoc(doc(db, 'new_joinees', j.id)).catch(() => {});
+            } else {
+              newJoinees.push(j);
+            }
+          });
+          newJoinees.sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+          setData(prev => ({ ...prev, newJoinees }));
+        }, () => setLoading(false))
+      );
+
+      unsubs.push(
+        onSnapshot(collection(db, 'admins'), (snap) => {
+          setData(prev => ({ ...prev, admins: snap.docs.map(d => ({ id: d.id, ...d.data() })) }));
+          setLoading(false);
+        }, () => setLoading(false))
+      );
+
+      unsubs.push(
+        onSnapshot(collection(db, 'transactions'), (snap) => {
+          setData(prev => ({ ...prev, transactions: snap.docs.map(d => ({ id: d.id, ...d.data() })) }));
+        }, () => {})
+      );
     };
-    fetchCreds();
 
-    const unsubTickets = onSnapshot(collection(db, 'tickets'), (snap) => {
-      const rawTickets = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      const tickets: any[] = [];
-      rawTickets.forEach((t: any) => {
-        if (isSpamContent(t)) {
-          console.warn(`[Spam Filter] Flagged and excluding spam ticket: ${t.ticketId || t.id}`);
-          deleteDoc(doc(db, 'tickets', t.id)).catch(e => console.error("Could not delete spam ticket:", e));
-        } else {
-          tickets.push(t);
-        }
-      });
-      // Sort by newest first
-      tickets.sort((a: any, b: any) => {
-        const timeA = a.createdAt?.seconds || 0;
-        const timeB = b.createdAt?.seconds || 0;
-        return timeB - timeA;
-      });
-      setData(prev => ({ ...prev, tickets }));
-    }, (err) => {
-      console.error('Tickets sync error:', err.code, err.message);
-      if (err.code === 'permission-denied') {
-        console.warn('Is user signed into Firebase? ', !!auth.currentUser);
+    (async () => {
+      const session = await fetchSession();
+      if (!mounted) return;
+      if (!session?.user || (session.user.role !== 'admin' && session.user.role !== 'staff')) {
+        navigate('/admin');
+        return;
       }
+      setCurrentUser(session.user);
+      await loadServerAdminData();
+      attachFirestoreListeners();
       setLoading(false);
-    });
+    })();
 
-    const unsubLogs = onSnapshot(collection(db, 'loginLogs'), (snap) => {
-      setData(prev => ({ ...prev, logs: snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a: any, b: any) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0)) }));
-    }, (err) => {
-      console.error('Logs sync error:', err);
-      setLoading(false);
-    });
-
-    const unsubCustomers = onSnapshot(collection(db, 'customers'), (snap) => {
-      setData(prev => ({ ...prev, customers: snap.docs.map(d => ({ docId: d.id, ...d.data(), id: d.data().id || d.id })) }));
-    }, (err) => {
-      console.error('Customers sync error:', err);
-      setLoading(false);
-    });
-
-    const unsubNewJoinees = onSnapshot(collection(db, 'new_joinees'), (snap) => {
-      const rawJoinees = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      const newJoinees: any[] = [];
-      rawJoinees.forEach((j: any) => {
-        if (isSpamContent(j)) {
-          deleteDoc(doc(db, 'new_joinees', j.id)).catch(() => {});
-        } else {
-          newJoinees.push(j);
-        }
-      });
-      newJoinees.sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-      setData(prev => ({ ...prev, newJoinees }));
-    }, (err) => {
-      console.error('New Joinees sync error:', err);
-      setLoading(false);
-    });
-
-    const unsubAdmins = onSnapshot(collection(db, 'admins'), (snap) => {
-      setData(prev => ({ ...prev, admins: snap.docs.map(d => ({ id: d.id, ...d.data() })) }));
-      setLoading(false);
-    }, (err) => {
-      console.error('Admins sync error:', err);
-      setLoading(false);
-    });
-
-    const unsubTx = onSnapshot(collection(db, 'transactions'), (snap) => {
-      setData(prev => ({ ...prev, transactions: snap.docs.map(d => ({ id: d.id, ...d.data() })) }));
-    }, (err) => {
-      console.error('Transactions sync error:', err);
+    const unsubAuth = auth.onAuthStateChanged(() => {
+      if (auth.currentUser && unsubs.length === 0) {
+        attachFirestoreListeners();
+      }
     });
 
     return () => {
+      mounted = false;
       unsubAuth();
-      unsubTickets();
-      unsubLogs();
-      unsubCustomers();
-      unsubNewJoinees();
-      unsubAdmins();
-      unsubTx();
+      unsubs.forEach(fn => fn());
     };
   }, [navigate]);
 
@@ -404,8 +411,10 @@ export default function AdminDashboard() {
   };
 
   const handleLogout = async () => {
-    await auth.signOut();
-    localStorage.removeItem('admin_access');
+    await logoutRequest();
+    if (auth.currentUser) {
+      await auth.signOut().catch(() => {});
+    }
     navigate('/admin');
   };
 
@@ -474,20 +483,39 @@ export default function AdminDashboard() {
     }
   };
 
-  const updatePrimaryPassword = async () => {
-    if (primaryPassword.length < 4) {
-      alert('Password too short.');
+  const handleChangeOwnPassword = async () => {
+    setPwUpdateMsg(null);
+    if (!currentAdminPassword) {
+      setPwUpdateMsg({ success: false, message: 'Please enter your current password.' });
+      return;
+    }
+    if (newAdminPassword.length < 8) {
+      setPwUpdateMsg({ success: false, message: 'New password must be at least 8 characters.' });
+      return;
+    }
+    if (newAdminPassword !== confirmAdminPassword) {
+      setPwUpdateMsg({ success: false, message: 'New passwords do not match.' });
       return;
     }
     try {
-      await setDoc(doc(db, 'admin_settings', 'credentials'), {
-        username: 'Administrator',
-        password: primaryPassword,
-        updatedAt: serverTimestamp()
+      const res = await apiFetch('/api/account/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: currentAdminPassword,
+          newPassword: newAdminPassword,
+        }),
       });
-      alert('Primary credentials updated successfully.');
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPwUpdateMsg({ success: false, message: payload.error || 'Could not update password.' });
+        return;
+      }
+      setCurrentAdminPassword('');
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
+      setPwUpdateMsg({ success: true, message: 'Your password has been updated and hashed with Argon2id.' });
     } catch (err: any) {
-      alert('Error updating credentials: ' + err.message);
+      setPwUpdateMsg({ success: false, message: 'Error updating password: ' + err.message });
     }
   };
 
@@ -535,66 +563,48 @@ export default function AdminDashboard() {
   };
 
   const generateTempPassword = async (joinee: any) => {
-    const tempPass = Math.random().toString(36).substring(2, 10);
-    if (window.confirm(`Generate temporary password "${tempPass}" for ${joinee.name}?`)) {
-      try {
-        await updateDoc(doc(db, 'new_joinees', joinee.id), {
-          tempPassword: tempPass,
-          status: 'Password Generated',
-          updatedAt: serverTimestamp()
-        });
-        alert(`Temporary password generated: ${tempPass}`);
-      } catch (err: any) {
-        alert('Error generating password: ' + err.message);
-      }
-    }
+    await activateJoinee(joinee);
   };
 
   const activateJoinee = async (joinee: any) => {
-    if (!joinee.tempPassword) {
-      alert('Please generate a temporary password first.');
-      return;
-    }
-    if (window.confirm(`Activate ${joinee.name} as a permanent customer and send official Stripe Invoice & Welcome Email?`)) {
+    if (window.confirm(`Activate ${joinee.name} as a permanent customer and send an Argon2id-secured welcome email & Stripe Invoice?`)) {
       try {
-        // 1. Add to customers
-        await addDoc(collection(db, 'customers'), {
-          id: joinee.customerId,
-          name: joinee.name,
-          email: joinee.email,
-          phone: joinee.phone,
-          plan: joinee.plan,
-          password: joinee.tempPassword,
-          mustChangePassword: true,
-          status: 'Active',
-          createdAt: serverTimestamp()
-        });
-        // 2. Remove from new_joinees
-        await deleteDoc(doc(db, 'new_joinees', joinee.id));
+        // 1. Add customer metadata to Firestore (never store plaintext passwords)
+        if (auth.currentUser) {
+          await addDoc(collection(db, 'customers'), {
+            id: joinee.customerId,
+            name: joinee.name,
+            email: joinee.email,
+            phone: joinee.phone || '',
+            plan: joinee.plan || 'Family Care',
+            mustChangePassword: true,
+            status: 'Active',
+            createdAt: serverTimestamp()
+          });
+          await deleteDoc(doc(db, 'new_joinees', joinee.id));
+          await addDoc(collection(db, 'loginLogs'), {
+            customerName: joinee.name,
+            customerId: joinee.customerId,
+            email: joinee.email,
+            source: 'Admin Action: Activated Joinee to Permanent Customer Account',
+            timestamp: serverTimestamp()
+          });
+        }
 
-        // 2b. Add security log entry
-        await addDoc(collection(db, 'loginLogs'), {
-          customerName: joinee.name,
-          customerId: joinee.customerId,
-          email: joinee.email,
-          source: 'Admin Action: Activated Joinee to Permanent Customer Account',
-          timestamp: serverTimestamp()
-        });
-
-        // 3. Dispatch Stripe Invoice & Welcome Email automatically
-        const res = await fetch('/api/checkout', {
+        // 2. Dispatch Stripe Invoice, create Argon2id server user & send Welcome Email
+        const res = await apiFetch('/api/checkout', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             planName: joinee.plan || 'Family Care',
             planPrice: joinee.price || '£29.99',
             customerEmail: joinee.email,
             customerId: joinee.customerId,
             fullName: joinee.name,
-            tempPassword: joinee.tempPassword
+            phone: joinee.phone || '',
           })
         });
         const checkoutData = await res.json();
+        await loadServerAdminData();
         let msg = `Customer ${joinee.name} activated successfully!`;
         if (checkoutData.status === 'success') {
           msg += ` Stripe Invoice & Welcome Email dispatched to ${joinee.email}.`;
@@ -627,21 +637,18 @@ export default function AdminDashboard() {
       planPrice = '£17.99';
     }
 
-    const tempPassword = item.tempPassword || item.password || 'Welcome2026!';
-
     if (!email) {
       alert('No email address found for this user.');
       return;
     }
 
-    if (!window.confirm(`Dispatch Stripe Invoice & Welcome Credentials Email to ${name} (${email}) for plan "${planName}" at ${planPrice}?`)) {
+    if (!window.confirm(`Dispatch Stripe Invoice & Welcome Email to ${name} (${email}) for plan "${planName}" at ${planPrice}?`)) {
       return;
     }
 
     try {
-      const res = await fetch('/api/checkout', {
+      const res = await apiFetch('/api/checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           planName,
           planPrice,
@@ -652,7 +659,6 @@ export default function AdminDashboard() {
           address: item.address || '',
           city: item.city || '',
           postcode: item.postcode || '',
-          tempPassword
         })
       });
       const data = await res.json();
@@ -1097,11 +1103,13 @@ This evidence bundle certifies that the digital subscription services were reque
         </header>
 
         <main className="flex-1 p-8 overflow-y-auto">
-          {!auth.currentUser && localStorage.getItem('admin_access') === 'true' && (
-            <div className="mb-8 bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center justify-between">
-              <div className="flex items-center gap-3 text-amber-800">
-                <AlertCircle size={20} />
-                <p className="text-sm font-medium">You are using local access. Real-time data is disabled. Please <button onClick={() => navigate('/admin')} className="underline font-bold">Sign in with Google</button> to enable Firestore.</p>
+          {!auth.currentUser && currentUser && (
+            <div className="mb-8 bg-teal-50 border border-teal-200 rounded-2xl p-4 flex items-center justify-between">
+              <div className="flex items-center gap-3 text-teal-900">
+                <ShieldCheck size={20} className="text-teal-600" />
+                <p className="text-sm font-medium">
+                  Signed in as <strong>{currentUser.email}</strong> ({currentUser.role}). Server-side accounts, RBAC &amp; audit logs are active. To view legacy Firestore collections, also sign in with Google on the System tab.
+                </p>
               </div>
             </div>
           )}
@@ -1545,8 +1553,8 @@ This evidence bundle certifies that the digital subscription services were reque
                                     <option value="Closed">Closed</option>
                                   </select>
                                 ) : activeTab === 'new-joinees' ? (
-                                  <span className="text-xs font-mono font-bold text-gray-600 bg-gray-50 px-2 py-1 rounded">
-                                    {item.tempPassword || 'Not Set'}
+                                  <span className="text-xs font-bold text-teal-700 bg-teal-50 px-2.5 py-1 rounded-lg">
+                                    {item.status || 'Pending Activation'}
                                   </span>
                                 ) : (
                                   <div className="flex flex-col">
@@ -1712,40 +1720,67 @@ This evidence bundle certifies that the digital subscription services were reque
                     <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
                       <h3 className="text-lg font-bold text-gray-900 mb-2 flex items-center gap-2">
                         <Key className="h-5 w-5 text-teal-600" />
-                        Credentials Manager
+                        Change Your Password
                       </h3>
-                      <p className="text-gray-500 text-sm mb-8">Update the primary 'Administrator' account password.</p>
+                      <p className="text-gray-500 text-sm mb-6">
+                        Passwords are stored using Argon2id hashing and cannot be viewed in plaintext. Update your account password below.
+                      </p>
                       
-                      <div className="space-y-6">
-                        <div className="space-y-4">
-                          <label className="block text-xs font-bold text-gray-400 uppercase tracking-widest">New Password</label>
-                          <div className="flex gap-3">
-                            <input 
-                              type="password" 
-                              placeholder="Min 6 characters"
-                              value={primaryPassword}
-                              onChange={(e) => setPrimaryPassword(e.target.value)}
-                              className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all font-mono"
-                            />
-                            <button 
-                              onClick={updatePrimaryPassword}
-                              className="bg-teal-600 text-white font-bold px-6 rounded-xl hover:bg-teal-700 transition-all text-xs uppercase tracking-widest"
-                            >
-                              Update
-                            </button>
-                          </div>
-                          <p className="text-[10px] text-gray-400 italic font-medium">This affects the direct 'Email & Password' login method.</p>
+                      <div className="space-y-4">
+                        <div>
+                          <label className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1.5">Current Password</label>
+                          <input 
+                            type="password" 
+                            placeholder="Enter current password"
+                            value={currentAdminPassword}
+                            onChange={(e) => setCurrentAdminPassword(e.target.value)}
+                            autoComplete="current-password"
+                            className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
                         </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1.5">New Password (min 8 characters)</label>
+                          <input 
+                            type="password" 
+                            placeholder="Min 8 characters"
+                            value={newAdminPassword}
+                            onChange={(e) => setNewAdminPassword(e.target.value)}
+                            autoComplete="new-password"
+                            className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1.5">Confirm New Password</label>
+                          <input 
+                            type="password" 
+                            placeholder="Repeat new password"
+                            value={confirmAdminPassword}
+                            onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                            autoComplete="new-password"
+                            className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
+                          />
+                        </div>
+                        <button 
+                          onClick={handleChangeOwnPassword}
+                          className="w-full bg-teal-600 text-white font-bold py-3 rounded-xl hover:bg-teal-700 transition-all text-xs uppercase tracking-widest"
+                        >
+                          Update Password
+                        </button>
+                        {pwUpdateMsg && (
+                          <div className={`p-3 rounded-xl text-xs font-medium ${pwUpdateMsg.success ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-red-50 text-red-800 border border-red-200'}`}>
+                            {pwUpdateMsg.message}
+                          </div>
+                        )}
 
-                        <div className="mt-8 pt-8 border-t border-gray-100">
-                          <h4 className="text-sm font-bold text-gray-900 mb-6 flex items-center gap-2 uppercase tracking-widest">
+                        <div className="mt-8 pt-6 border-t border-gray-100">
+                          <h4 className="text-sm font-bold text-gray-900 mb-4 flex items-center gap-2 uppercase tracking-widest">
                             <Activity size={16} className="text-teal-600" />
                             Platform Health
                           </h4>
-                          <div className="space-y-4">
+                          <div className="space-y-3">
                             {[
-                              { label: 'Authentication Service', status: 'Healthy', icon: Shield, color: 'text-emerald-600', bg: 'bg-emerald-50' },
-                              { label: 'Cloud Firestore', status: 'Operational', icon: Database, color: 'text-blue-600', bg: 'bg-blue-50' },
+                              { label: 'Argon2id Authentication Service', status: 'Healthy', icon: Shield, color: 'text-emerald-600', bg: 'bg-emerald-50' },
+                              { label: 'Role-Based Access & Audit DB', status: 'Operational', icon: Database, color: 'text-blue-600', bg: 'bg-blue-50' },
                             ].map((service) => (
                               <div key={service.label} className="flex items-center justify-between p-4 bg-gray-50 rounded-2xl">
                                 <div className="flex items-center gap-4">
@@ -1763,30 +1798,30 @@ This evidence bundle certifies that the digital subscription services were reque
                     </div>
                   </div>
 
-                  {/* User Password Directory & Reset Tool */}
+                  {/* Users, Roles & Password Reset Directory */}
                   <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
                       <div>
                         <h3 className="text-lg font-bold text-gray-900 mb-2 flex items-center gap-2">
                           <Lock className="h-5 w-5 text-teal-600" />
-                          User Passwords Directory & Reset Tool
+                          Users, Roles &amp; Password Reset Directory
                         </h3>
-                        <p className="text-gray-500 text-sm">View stored passwords of registered users or reset/generate new ones using their Unique ID.</p>
+                        <p className="text-gray-500 text-sm">Manage user roles, account status, and email temporary Argon2id-hashed password resets. Stored passwords are never readable in plaintext.</p>
                       </div>
                     </div>
 
                     {/* Quick ID Reset Section */}
                     <div id="quick-reset-box" className="bg-gray-50/50 rounded-2xl border border-gray-100 p-6 mb-8 text-gray-900">
-                      <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-4">Reset / Generate Password by Unique ID</h4>
+                      <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-4">Reset &amp; Email Password by Unique ID or Email</h4>
                       <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
                         <div>
-                          <label className="block text-xs font-bold text-gray-700 mb-2 uppercase">Unique ID</label>
+                          <label className="block text-xs font-bold text-gray-700 mb-2 uppercase">Customer ID or Email</label>
                           <input 
                             type="text" 
-                            placeholder="e.g. SE-CHZK1T"
+                            placeholder="e.g. SE-CHZK1T or user@email.com"
                             value={resetUniqueId}
                             onChange={(e) => setResetUniqueId(e.target.value)}
-                            className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all font-mono font-bold uppercase placeholder:normal-case"
+                            className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all font-mono"
                           />
                         </div>
                         <div>
@@ -1796,24 +1831,25 @@ This evidence bundle certifies that the digital subscription services were reque
                             onChange={(e) => setResetActionType(e.target.value as any)}
                             className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
                           >
-                            <option value="generate">Generate Random Password</option>
-                            <option value="custom">Set Custom Password</option>
+                            <option value="generate">Generate &amp; Email Random Password</option>
+                            <option value="custom">Set &amp; Email Custom Password</option>
                           </select>
                         </div>
                         {resetActionType === 'custom' ? (
                           <div>
                             <label className="block text-xs font-bold text-gray-700 mb-2 uppercase">Custom Password</label>
                             <input 
-                              type="text" 
-                              placeholder="Min 4 characters"
+                              type="password" 
+                              placeholder="Min 8 characters"
                               value={resetCustomPwd}
                               onChange={(e) => setResetCustomPwd(e.target.value)}
-                              className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all font-mono"
+                              autoComplete="new-password"
+                              className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
                             />
                           </div>
                         ) : (
-                          <div className="text-xs text-gray-400 pb-3 italic">
-                            Will generate a random 8-character password.
+                          <div className="text-xs text-gray-500 pb-3 italic">
+                            Generates a cryptographically random password, hashes it with Argon2id, and emails it to the user.
                           </div>
                         )}
                         <div>
@@ -1821,7 +1857,7 @@ This evidence bundle certifies that the digital subscription services were reque
                             onClick={handlePasswordReset}
                             className="w-full bg-teal-600 text-white font-bold py-3 rounded-xl hover:bg-teal-700 transition-all text-xs uppercase tracking-widest cursor-pointer"
                           >
-                            Apply Password
+                            Reset &amp; Email
                           </button>
                         </div>
                       </div>
@@ -1839,12 +1875,12 @@ This evidence bundle certifies that the digital subscription services were reque
                     {/* Directory List Table */}
                     <div className="border border-gray-100 rounded-2xl overflow-hidden text-gray-900">
                       <div className="p-4 bg-gray-50/50 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">User Passwords Directory</span>
+                        <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Registered Accounts ({serverUsers.length})</span>
                         <div className="relative max-w-xs w-full">
                           <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
                           <input 
                             type="text" 
-                            placeholder="Filter by ID, name, email..."
+                            placeholder="Filter by ID, name, email, role..."
                             value={pwdSearch}
                             onChange={(e) => setPwdSearch(e.target.value)}
                             className="w-full bg-white border border-gray-200 rounded-xl pl-9 pr-4 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
@@ -1856,129 +1892,128 @@ This evidence bundle certifies that the digital subscription services were reque
                         <table className="w-full text-left border-collapse">
                           <thead>
                             <tr className="bg-gray-50/20 border-b border-gray-100">
-                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">User ID / Type</th>
-                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">Name & Email</th>
-                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">Stored Password</th>
+                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">User ID</th>
+                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">Name &amp; Email</th>
+                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">Role</th>
+                              <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest">Status</th>
                               <th className="px-6 py-3 text-[10px] font-black text-gray-400 uppercase tracking-widest text-right">Actions</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-100 text-sm">
                             {(() => {
-                              // Build combined users array
-                              const customerUsers = data.customers.map((c: any) => ({
-                                id: c.id,
-                                name: c.name || 'No Name',
-                                email: c.email || 'no-email',
-                                type: 'Customer',
-                                password: c.password || '',
-                                mustChange: c.mustChangePassword,
-                                docId: c.docId || c.id,
-                                isCustomer: true
-                              }));
-
-                              const joineeUsers = data.newJoinees.map((j: any) => ({
-                                id: j.customerId,
-                                name: j.name || 'No Name',
-                                email: j.email || 'no-email',
-                                type: 'New Joinee',
-                                password: j.tempPassword || '',
-                                mustChange: true,
-                                docId: j.id,
-                                isCustomer: false
-                              }));
-
-                              const allUsers = [...customerUsers, ...joineeUsers];
-
-                              // Filter by search term
-                              const filteredUsers = allUsers.filter(u => {
+                              const filteredUsers = serverUsers.filter((u: any) => {
                                 if (!pwdSearch) return true;
                                 const s = pwdSearch.toLowerCase();
                                 return (
-                                  u.id?.toLowerCase().includes(s) ||
+                                  u.customerId?.toLowerCase().includes(s) ||
                                   u.name?.toLowerCase().includes(s) ||
                                   u.email?.toLowerCase().includes(s) ||
-                                  u.type?.toLowerCase().includes(s)
+                                  u.role?.toLowerCase().includes(s)
                                 );
                               });
 
                               if (filteredUsers.length === 0) {
                                 return (
                                   <tr>
-                                    <td colSpan={4} className="px-6 py-12 text-center text-gray-400 italic">
-                                      No users found matching your search.
+                                    <td colSpan={5} className="px-6 py-12 text-center text-gray-400 italic">
+                                      No accounts found matching your search.
                                     </td>
                                   </tr>
                                 );
                               }
 
-                              return filteredUsers.map((user) => {
-                                const isVisible = !!visiblePasswords[user.docId];
-                                return (
-                                  <tr key={user.docId} className="hover:bg-gray-50/30 transition-colors">
-                                    <td className="px-6 py-4 whitespace-nowrap">
-                                      <div className="flex flex-col gap-1">
-                                        <span className="text-xs font-mono font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-100 w-fit">
-                                          {user.id || 'N/A'}
+                              return filteredUsers.map((user: any) => (
+                                <tr key={user.id} className="hover:bg-gray-50/30 transition-colors">
+                                  <td className="px-6 py-4 whitespace-nowrap">
+                                    <div className="flex flex-col gap-1">
+                                      <span className="text-xs font-mono font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-100 w-fit">
+                                        {user.customerId || 'N/A'}
+                                      </span>
+                                      {user.mustChangePassword && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 w-fit uppercase">
+                                          Must Change PW
                                         </span>
-                                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase w-fit ${
-                                          user.isCustomer ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-blue-600'
-                                        }`}>
-                                          {user.type}
-                                        </span>
-                                      </div>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap">
-                                      <p className="font-bold text-gray-900 text-xs">{user.name}</p>
-                                      <p className="text-gray-500 text-xs lowercase">{user.email}</p>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap">
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-mono text-xs font-medium bg-gray-50 px-2 py-1 rounded border border-gray-100">
-                                          {isVisible ? (user.password || <span className="text-gray-400 italic">None</span>) : '••••••••'}
-                                        </span>
-                                        <button 
-                                          onClick={() => togglePasswordVisibility(user.docId)}
-                                          className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
-                                          title={isVisible ? "Hide Password" : "Show Password"}
-                                        >
-                                          {isVisible ? <Shield size={14} /> : <Lock size={14} />}
-                                        </button>
-                                        {user.password && (
-                                          <button 
-                                            onClick={() => copyToClipboard(user.password, user.docId)}
-                                            className="text-gray-400 hover:text-teal-600 p-1.5 rounded-lg hover:bg-teal-50 transition-colors text-xs font-bold cursor-pointer"
-                                            title="Copy Password"
-                                          >
-                                            {copiedId === user.docId ? 'Copied!' : 'Copy'}
-                                          </button>
-                                        )}
-                                      </div>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-right">
-                                      <div className="flex items-center justify-end gap-2">
-                                        <button 
-                                          onClick={() => {
-                                            setResetUniqueId(user.id);
-                                            setResetActionType('generate');
-                                            setResetStatus(null);
-                                            // Scroll to reset block smoothly
-                                            const element = document.getElementById('quick-reset-box');
-                                            if (element) {
-                                              element.scrollIntoView({ behavior: 'smooth' });
-                                            }
-                                          }}
-                                          className="text-[10px] font-bold text-teal-600 hover:bg-teal-50 px-2.5 py-1.5 rounded-lg border border-teal-100/50 transition-all cursor-pointer"
-                                        >
-                                          Reset / Edit
-                                        </button>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              });
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap">
+                                    <p className="font-bold text-gray-900 text-xs">{user.name}</p>
+                                    <p className="text-gray-500 text-xs lowercase">{user.email}</p>
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap">
+                                    {currentUser?.role === 'admin' ? (
+                                      <select
+                                        value={user.role}
+                                        onChange={(e) => handleServerRoleChange(user.id, e.target.value as UserRole)}
+                                        className="bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold uppercase text-gray-700"
+                                      >
+                                        <option value="user">user</option>
+                                        <option value="staff">staff</option>
+                                        <option value="admin">admin</option>
+                                      </select>
+                                    ) : (
+                                      <span className="text-[10px] font-black uppercase px-2 py-1 rounded-lg bg-slate-100 text-slate-700">
+                                        {user.role}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap">
+                                    <select
+                                      value={user.status}
+                                      onChange={(e) => handleServerStatusChange(user.id, e.target.value)}
+                                      className="bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-gray-700"
+                                    >
+                                      <option value="Active">Active</option>
+                                      <option value="Pending Cancellation">Pending Cancellation</option>
+                                      <option value="Suspended">Suspended</option>
+                                      <option value="Deactivated">Deactivated</option>
+                                    </select>
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap text-right">
+                                    <button 
+                                      onClick={() => {
+                                        setResetUniqueId(user.customerId || user.email);
+                                        setResetActionType('generate');
+                                        setResetStatus(null);
+                                        const element = document.getElementById('quick-reset-box');
+                                        if (element) {
+                                          element.scrollIntoView({ behavior: 'smooth' });
+                                        }
+                                      }}
+                                      className="text-[10px] font-bold text-teal-600 hover:bg-teal-50 px-2.5 py-1.5 rounded-lg border border-teal-100/50 transition-all cursor-pointer"
+                                    >
+                                      Reset &amp; Email PW
+                                    </button>
+                                  </td>
+                                </tr>
+                              ));
                             })()}
                           </tbody>
                         </table>
+                      </div>
+                    </div>
+
+                    {/* Recent Server Security Audit Logs */}
+                    <div className="mt-8 border border-gray-100 rounded-2xl overflow-hidden text-gray-900">
+                      <div className="p-4 bg-gray-50/50 border-b border-gray-100 flex items-center justify-between">
+                        <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Recent Audit Logs ({auditLogs.length})</span>
+                      </div>
+                      <div className="max-h-64 overflow-y-auto divide-y divide-gray-100 text-xs">
+                        {auditLogs.length === 0 ? (
+                          <div className="p-6 text-center text-gray-400 italic">No audit events recorded yet.</div>
+                        ) : (
+                          auditLogs.slice(0, 25).map((log: any) => (
+                            <div key={log.id} className="px-6 py-3 flex items-center justify-between gap-4">
+                              <div>
+                                <p className="font-bold text-gray-900">{log.event}</p>
+                                <p className="text-gray-500">{log.targetId || '—'} · IP: {log.ip || '—'}</p>
+                              </div>
+                              <span className="text-gray-400 font-mono whitespace-nowrap">
+                                {new Date(log.createdAt).toLocaleString('en-GB')}
+                              </span>
+                            </div>
+                          ))
+                        )}
                       </div>
                     </div>
                   </div>

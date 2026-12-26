@@ -75,18 +75,18 @@ export default function CookiePolicy() {
                 </thead>
                 <tbody className="divide-y divide-gray-200">
                   <tr>
-                    <td className="px-4 py-3 font-semibold text-gray-900">Firebase Authentication &amp; Firestore</td>
-                    <td className="px-4 py-3">IndexedDB &amp; localStorage</td>
+                    <td className="px-4 py-3 font-semibold text-gray-900">SeniorEase Session Cookie</td>
+                    <td className="px-4 py-3">HttpOnly, Secure Cookie (<code>se_session</code>, <code>SameSite=Lax</code>)</td>
                     <td className="px-4 py-3">
-                      Keeps customers securely signed into the My Account portal, remembers account session tokens, and loads subscription and support details.
+                      Keeps customers and authorised staff securely signed in for up to 1 hour with server-side session verification and CSRF protection. Session tokens are never stored in localStorage.
                     </td>
                     <td className="px-4 py-3">Strictly Necessary</td>
                   </tr>
                   <tr>
-                    <td className="px-4 py-3 font-semibold text-gray-900">SeniorEase Admin Portal Session</td>
-                    <td className="px-4 py-3">localStorage (<code>admin_access</code>)</td>
+                    <td className="px-4 py-3 font-semibold text-gray-900">Firebase Authentication</td>
+                    <td className="px-4 py-3">IndexedDB</td>
                     <td className="px-4 py-3">
-                      Used exclusively for authorised SeniorEase staff logging into the internal administration dashboard. Not used for regular visitors or customers.
+                      Supports optional Google sign-in exclusively for authorised SeniorEase administrators.
                     </td>
                     <td className="px-4 py-3">Strictly Necessary (Staff only)</td>
                   </tr>

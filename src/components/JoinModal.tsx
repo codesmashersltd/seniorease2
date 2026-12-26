@@ -108,14 +108,16 @@ export default function JoinModal({ isOpen, onClose, plan }: JoinModalProps) {
 
       console.log('Attempting to add ticket:', ticketPayload);
 
-      const defaultTempPassword = 'Welcome2026!';
-
-      // 1. First, call our background Stripe & Email integration endpoint to guarantee Invoice & Email dispatch!
+      // 1. Call backend Stripe & Welcome Email endpoint (server generates & Argon2id-hashes temp password)
       let checkoutUrlResult = '';
       try {
         const response = await fetch('/api/checkout', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          credentials: 'include',
           body: JSON.stringify({
             planName: activePlan.name,
             planPrice: activePlan.price,
@@ -128,7 +130,6 @@ export default function JoinModal({ isOpen, onClose, plan }: JoinModalProps) {
             postcode: userPostcode,
             paymentMethod: paymentMethod,
             hasFreeTrial: false,
-            tempPassword: defaultTempPassword
           })
         });
         const data = await response.json();
@@ -147,7 +148,7 @@ export default function JoinModal({ isOpen, onClose, plan }: JoinModalProps) {
         console.warn('Firestore tickets write warning:', err);
       }
 
-      // 3. Save to Customers collection in Firestore so user can log in to /my-account immediately
+      // 3. Save non-sensitive profile metadata to Customers collection (never store plaintext passwords)
       try {
         await addDoc(collection(db, 'customers'), {
           id: newId,
@@ -162,7 +163,6 @@ export default function JoinModal({ isOpen, onClose, plan }: JoinModalProps) {
           paymentMethod: paymentMethod,
           hasFreeTrial: false,
           trialDays: 0,
-          password: defaultTempPassword,
           mustChangePassword: true,
           status: 'Active',
           createdAt: serverTimestamp()
@@ -187,7 +187,6 @@ export default function JoinModal({ isOpen, onClose, plan }: JoinModalProps) {
           hasFreeTrial: false,
           trialDays: 0,
           message: finalMessage,
-          tempPassword: defaultTempPassword,
           status: 'Pending Payment',
           createdAt: serverTimestamp()
         });

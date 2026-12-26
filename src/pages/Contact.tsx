@@ -54,7 +54,11 @@ export default function Contact() {
         try {
           await fetch('/api/checkout', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'include',
             body: JSON.stringify({
               planName: ticketPayload.enquiryType || 'Digital Support Enquiry',
               planPrice: '£17.99',
@@ -62,7 +66,6 @@ export default function Contact() {
               customerId: ticketId,
               fullName: ticketPayload.name,
               phone: ticketPayload.phone,
-              tempPassword: 'Welcome2026!'
             })
           });
         } catch (emailErr) {
